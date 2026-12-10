@@ -1,0 +1,9 @@
+{
+  "name": "gif-maker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local web app that turns a video clip into the best-looking GIF that fits a size budget.",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

@@ -1,0 +1,1179 @@
+'use strict';
+// GIF Maker — local web app. Zero npm dependencies; needs ffmpeg + ffprobe on PATH.
+
+const http = require('http');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const { spawn, execFileSync } = require('child_process');
+const { pipeline } = require('stream/promises');
+
+const PORT = Number(process.env.PORT) || 4747;
+const PUBLIC = path.join(__dirname, 'public');
+const DATA = path.join(__dirname, 'data');
+const UPLOADS = path.join(DATA, 'uploads');
+const WORK = path.join(DATA, 'work');
+const OUT = path.join(DATA, 'out');
+const MAX_CLIP = 60; // seconds
+const PARALLEL = Math.max(2, Math.min(6, Math.floor(os.cpus().length / 2)));
+
+// Encoders and their compression levels, best-looking first. `q` is a relative visual-quality weight
+// the UI uses for ranking.
+const FFMPEG_LEVELS = [
+  { id: 'pristine', label: 'Pristine', q: 0.95, colors: 256, dither: 'sierra2_4a', denoise: false,
+    desc: '256 colours with error-diffusion dithering. Smoothest gradients, largest files.' },
+  { id: 'high', label: 'High', q: 0.91, colors: 256, dither: 'bayer:bayer_scale=3', denoise: false,
+    desc: '256 colours with ordered dithering. Very close to Pristine, compresses much better.' },
+  { id: 'efficient', label: 'Efficient', q: 0.82, colors: 256, dither: 'bayer:bayer_scale=5', denoise: true,
+    desc: '256 colours, light dithering and gentle denoise. Slight banding in gradients.' },
+  { id: 'compact', label: 'Compact', q: 0.66, colors: 128, dither: 'bayer:bayer_scale=5', denoise: true,
+    desc: '128 colours, light dithering and gentle denoise. Visible banding, smallest files.' },
+];
+const GIFSKI_LEVELS = [
+  { id: 'g100', label: 'Pristine', q: 1.0, quality: 100,
+    desc: 'gifski quality 100. Per-frame palettes with temporal dithering; closest to the source.' },
+  { id: 'g90', label: 'High', q: 0.97, quality: 90,
+    desc: 'gifski quality 90. Hard to tell from Pristine, noticeably smaller.' },
+  { id: 'g80', label: 'Efficient', q: 0.88, quality: 80,
+    desc: 'gifski quality 80. Mild smoothing of fine texture and motion.' },
+  { id: 'g65', label: 'Compact', q: 0.72, quality: 65,
+    desc: 'gifski quality 65. Visible smoothing in busy areas, smallest files.' },
+];
+
+// gifski is optional: a copy in ./tools wins, otherwise one on PATH.
+function findGifski() {
+  const local = path.join(__dirname, 'tools', process.platform === 'win32' ? 'gifski.exe' : 'gifski');
+  if (fs.existsSync(local)) return local;
+  try {
+    const out = execFileSync('gifski', ['--version'], { windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return /^gifski \d/.test(String(out)) ? 'gifski' : null;
+  } catch {
+    return null;
+  }
+}
+const GIFSKI = findGifski();
+const ENCODERS = { ...(GIFSKI ? { gifski: GIFSKI_LEVELS } : {}), ffmpeg: FFMPEG_LEVELS };
+const DENOISE = 'hqdn3d=1.5:1.5:6:6';
+const tonemap = (info) => info.hdr
+  ? `,format=yuv444p10le,zscale=tin=${info.hdr}:pin=bt2020:min=bt2020nc:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv444p`
+  : '';
+
+// ---------- helpers ----------
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const newId = () => crypto.randomBytes(8).toString('hex');
+const rm = (f) => fsp.unlink(f).catch(() => {});
+
+function httpError(status, message) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+function run(cmd, args, { job, onStdout, collect } = {}) {
+  return new Promise((resolve, reject) => {
+    if (job && job.cancelled) return reject(new Error('cancelled'));
+    const child = spawn(cmd, args, { windowsHide: true });
+    if (job) job.children.add(child);
+    let err = '';
+    let bytes = 0;
+    const chunks = [];
+    child.stdout.on('data', (d) => {
+      bytes += d.length;
+      if (collect) chunks.push(d);
+      if (onStdout) onStdout(d);
+    });
+    child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    child.on('error', (e) => {
+      if (job) job.children.delete(child);
+      reject(new Error(e.code === 'ENOENT' ? `${cmd} was not found on PATH` : e.message));
+    });
+    child.on('close', (code) => {
+      if (job) job.children.delete(child);
+      if (job && job.cancelled) return reject(new Error('cancelled'));
+      if (code === 0) return resolve({ bytes, stdout: collect ? Buffer.concat(chunks) : null });
+      reject(new Error(`${cmd} failed: ${err.trim().split(/\r?\n/).slice(-2).join(' | ') || 'exit ' + code}`));
+    });
+  });
+}
+
+async function pool(items, n, fn) {
+  let i = 0;
+  const out = [];
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) {
+      const k = i++;
+      out[k] = await fn(items[k], k);
+    }
+  }));
+  return out;
+}
+
+// Pipes frames from ffmpeg into gifski. Writes to `out`, or counts the bytes when `out` is null.
+function runGifski(job, ffArgs, level, fps, w, h, out, onProgress, repeat = true) {
+  return new Promise((resolve, reject) => {
+    if (job.cancelled) return reject(new Error('cancelled'));
+    const ff = spawn('ffmpeg', [...ffArgs, '-f', 'yuv4mpegpipe', '-pix_fmt', 'yuv444p', 'pipe:1'], { windowsHide: true });
+    const gs = spawn(GIFSKI, ['--fps', String(fps), '-Q', String(level.quality), '-W', String(w), '-H', String(h),
+      '--y4m-color-override', 'bt709', '--repeat', repeat ? '0' : '-1', '--quiet', '-o', out || '-', '-'], { windowsHide: true });
+    job.children.add(ff);
+    job.children.add(gs);
+    let bytes = 0, err = '', open = 2, failed = null;
+    ff.stdout.pipe(gs.stdin);
+    gs.stdin.on('error', () => {}); // gifski exiting early surfaces through its exit code
+    gs.stdout.on('data', (d) => { bytes += d.length; });
+    ff.stderr.on('data', (d) => {
+      const m = /out_time_(?:us|ms)=(\d+)/.exec(d.toString());
+      if (m) { if (onProgress) onProgress(Number(m[1]) / 1e6); } else err = (err + d).slice(-2000);
+    });
+    gs.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    const done = (child, name) => (code) => {
+      if (!job.children.delete(child)) return; // already handled (error followed by close)
+      if (code !== 0 && !failed) failed = name;
+      if (failed) { ff.kill(); gs.kill(); }
+      if (--open) return;
+      if (job.cancelled) return reject(new Error('cancelled'));
+      if (failed) return reject(new Error(`${failed} failed: ${err.trim().split(/\r?\n/).slice(-2).join(' | ') || 'unknown error'}`));
+      resolve(bytes);
+    };
+    ff.on('error', () => done(ff, 'ffmpeg')(1));
+    gs.on('error', () => done(gs, 'gifski')(1));
+    ff.on('close', done(ff, 'ffmpeg'));
+    gs.on('close', done(gs, 'gifski'));
+  });
+}
+
+// ---------- videos ----------
+
+const videos = new Map();
+
+async function probe(file) {
+  const { stdout } = await run('ffprobe',
+    ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { collect: true });
+  const j = JSON.parse(stdout.toString());
+  const v = (j.streams || []).find((s) => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic));
+  if (!v) throw new Error('No video stream found in this file.');
+  const rate = (r) => {
+    const [a, b] = String(r || '0/1').split('/').map(Number);
+    return b ? a / b : a || 0;
+  };
+  let fps = rate(v.avg_frame_rate);
+  if (!(fps > 1 && fps < 480)) fps = rate(v.r_frame_rate);
+  if (!(fps > 1 && fps < 480)) fps = 30;
+  let rot = Number(v.tags && v.tags.rotate) || 0;
+  for (const sd of v.side_data_list || []) if (sd.rotation != null) rot = Number(sd.rotation);
+  let w = v.width, h = v.height;
+  const sar = rate(String(v.sample_aspect_ratio || '1:1').replace(':', '/')) || 1;
+  if (Math.abs(sar - 1) > 0.01) w = Math.round(w * sar);
+  if (Math.abs(rot) % 180 === 90) [w, h] = [h, w];
+  const duration = Number(j.format && j.format.duration) || Number(v.duration) || 0;
+  if (!(duration > 0) || !(w > 0) || !(h > 0)) throw new Error('Could not read this video\'s duration or size.');
+  const hdr = ['smpte2084', 'arib-std-b67'].includes(v.color_transfer) ? v.color_transfer : null;
+  return {
+    width: w, height: h, fps, duration, hdr,
+    codec: v.codec_name || 'unknown',
+    bitrate: Number(j.format && j.format.bit_rate) || 0,
+    size: Number(j.format && j.format.size) || 0,
+  };
+}
+
+async function getVideo(id) {
+  if (!/^[a-f0-9]{16}$/.test(id || '')) throw httpError(400, 'Bad video id');
+  if (videos.has(id)) return videos.get(id);
+  try {
+    const v = JSON.parse(await fsp.readFile(path.join(UPLOADS, id + '.json'), 'utf8'));
+    await fsp.access(v.path);
+    videos.set(id, v);
+    return v;
+  } catch {
+    throw httpError(404, 'Video not found — please upload it again.');
+  }
+}
+
+async function handleUpload(req, res, url) {
+  const name = (url.searchParams.get('name') || 'video').slice(0, 200);
+  const ext = (/^\.[a-z0-9]{1,5}$/.exec(path.extname(name).toLowerCase()) || ['.bin'])[0];
+  const id = newId();
+  const file = path.join(UPLOADS, id + ext);
+  await pipeline(req, fs.createWriteStream(file));
+  let info;
+  try {
+    info = await probe(file);
+  } catch (e) {
+    await rm(file);
+    throw httpError(400, e.message);
+  }
+  let work = file, converted = false;
+  if (info.codec === 'gif') {
+    // GIFs cannot be seeked or played like video, so an uploaded GIF is turned once into a
+    // near-lossless working video (full colour detail, steady frame rate) and everything runs from that.
+    work = path.join(UPLOADS, id + '.mp4');
+    try {
+      await run('ffmpeg', ['-v', 'error', '-y', '-i', file,
+        '-vf', `fps=${Math.min(info.fps, 50).toFixed(3)},scale=out_color_matrix=bt709:out_range=tv,format=yuv444p`,
+        '-c:v', 'libx264', '-crf', '6', '-preset', 'veryfast', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+        '-an', '-movflags', '+faststart', work]);
+      const made = await probe(work);
+      info = { ...made, codec: 'gif', size: info.size };
+    } catch (e) {
+      await rm(work);
+      await rm(file);
+      throw httpError(400, 'Could not read this GIF: ' + e.message);
+    }
+    await rm(file);
+    converted = true;
+  }
+  const video = { id, name, path: work, info, converted };
+  videos.set(id, video);
+  await fsp.writeFile(path.join(UPLOADS, id + '.json'), JSON.stringify(video));
+  json(res, 200, { id, name, info, encoders: Object.keys(ENCODERS), playUrl: converted ? `/source/${id}` : null });
+}
+
+function fpsOptions(src) {
+  if (src < 14.5) return [Math.max(1, Math.round(src))];
+  const list = [50, 30, 25, 20, 15].filter((f) => f <= src + 0.6);
+  const r = Math.round(src);
+  if (src < 50 && !list.some((f) => Math.abs(f - src) < 1)) list.push(r);
+  return list.sort((a, b) => b - a);
+}
+
+// ---------- jobs ----------
+
+const jobs = new Map();
+
+function createJob(kind, key, fn) {
+  const now = Date.now();
+  for (const [id, j] of jobs) {
+    if (j.state !== 'running' && now - j.created > 3600e3) jobs.delete(id);
+    if (j.state === 'running' && j.kind === kind && j.key === key) cancelJob(j); // superseded
+  }
+  const job = { id: newId(), kind, key, state: 'running', progress: 0, message: '', result: null, error: null,
+    children: new Set(), cancelled: false, created: now };
+  jobs.set(job.id, job);
+  fn(job).then(
+    (r) => { job.result = r; job.progress = 1; job.state = 'done'; },
+    (e) => { job.state = job.cancelled ? 'cancelled' : 'error'; job.error = e.message; },
+  );
+  return job;
+}
+
+function cancelJob(job) {
+  job.cancelled = true;
+  for (const c of job.children) c.kill();
+}
+
+// ---------- crop + loop ----------
+
+// The picture being encoded: the whole frame, or the crop rectangle.
+function frameOf(video, crop) {
+  if (!crop) return { width: video.info.width, height: video.info.height, filter: '' };
+  return { width: crop.w, height: crop.h, filter: `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y},` };
+}
+
+function parseCrop(video, c) {
+  if (!c) return null;
+  const { width, height } = video.info;
+  const [x, y, w, h] = [c.x, c.y, c.w, c.h].map((n) => Math.round(Number(n)));
+  if (![x, y, w, h].every(Number.isFinite) || x < 0 || y < 0 || w < 16 || h < 16 || x + w > width || y + h > height) {
+    throw httpError(400, 'Bad crop rectangle');
+  }
+  return x === 0 && y === 0 && w === width && h === height ? null : { x, y, w, h };
+}
+
+const parseSpeed = (v) => clamp(Number(v) || 1, 0.1, 10);
+
+// Works out the timing of the finished GIF: `clipDur` is the selection after the speed change,
+// `outDur` is what is left after the loop treatment.
+function applyTiming(o, body) {
+  o.speed = parseSpeed(body.speed);
+  o.clipDur = o.dur / o.speed;
+  if (o.clipDur > 120) throw httpError(400, 'At this speed the GIF would run longer than two minutes. Shorten the selection or speed it up.');
+  o.loop = ['crossfade', 'bounce'].includes(body.loop) ? body.loop : 'none';
+  o.fade = o.loop === 'crossfade' ? clamp(Number(body.fade) || 0.5, 0.05, o.clipDur / 3) : 0;
+  o.outDur = o.loop === 'bounce' ? Math.max(o.clipDur, 2 * o.clipDur - 2 / o.fps) : o.clipDur - o.fade;
+}
+
+// Wraps a per-frame filter chain in the chosen loop treatment. The graph has one unlabelled output.
+//  crossfade: the first `fade` seconds are dissolved over the last ones, so the final frame flows
+//             straight back into the first. Output is `fade` seconds shorter than the selection.
+//  bounce:    forward, then backward (without repeating the two end frames).
+// Position of a caption/sticker along one axis as an ffmpeg expression (fraction of the frame).
+// A followed item is a chain of straight segments between evenly spaced points: each term adds one
+// segment's movement as the clock passes through it.
+function posExpr(v, axis) {
+  const k = axis === 'x' ? 0 : 1;
+  if (!v.path) return (k ? v.y : v.x).toFixed(5);
+  const rate = (1 / v.path.dt).toFixed(5);
+  const terms = [];
+  for (let i = 1; i < v.path.pts.length; i++) {
+    const d = v.path.pts[i][k] - v.path.pts[i - 1][k];
+    if (Math.abs(d) >= 5e-6) terms.push(`${d < 0 ? '-' : '+'}${Math.abs(d).toFixed(5)}*clip(t*${rate}-${i - 1},0,1)`);
+  }
+  // ffmpeg refuses expressions nested more than about a hundred deep, so the sum is built in groups.
+  let e = v.path.pts[0][k].toFixed(5);
+  for (let i = 0; i < terms.length; i += 10) e += `+(0${terms.slice(i, i + 10).join('')})`;
+  return e;
+}
+
+// A value that changes between keyframes ([time, value] pairs) as an ffmpeg expression: straight
+// lines between the keys, held before the first and after the last.
+function keyExpr(keys) {
+  let e = keys[0][1].toFixed(5);
+  for (let i = 1; i < keys.length; i++) {
+    const d = keys[i][1] - keys[i - 1][1], t0 = keys[i - 1][0], span = Math.max(1e-3, keys[i][0] - t0);
+    if (Math.abs(d) >= 1e-5) e += `${d < 0 ? '-' : '+'}${Math.abs(d).toFixed(5)}*clip((t${t0 < 0 ? '+' : '-'}${Math.abs(t0).toFixed(4)})/${span.toFixed(4)},0,1)`;
+  }
+  return e;
+}
+
+// Filters (the looks, effects and natural fix from the Photo filters tab) applied to every frame,
+// in RGB. The browser works them out and sends a recipe: a colour table and up to two layers as
+// pictures (extra inputs after the captions and stickers), and numbers for the rest, which are
+// fractions of the frame's short side so they come out the same at every size.
+function fxGraph(o, w, h) {
+  const f = o.fx;
+  if (!f) return '';
+  const u = Math.min(w, h);
+  let n = (o.overlays || []).length + 1, g = ',format=gbrp';
+  // A blurred copy mixed back in. (blend's opacity is the share of its first input in normal mode, but of the effect in the others.)
+  const soften = (sigma, mode, opacity, tag) => {
+    if (sigma < 0.25 || opacity < 0.005) return;
+    g += `,split[x${tag}a][x${tag}b];[x${tag}b]gblur=sigma=${sigma.toFixed(2)}[x${tag}c];${mode === 'normal' ? `[x${tag}c][x${tag}a]` : `[x${tag}a][x${tag}c]`}blend=all_mode=${mode}:all_opacity=${opacity.toFixed(3)}`;
+  };
+  if (f.tilt) { // turned a little, then the middle is cut out and enlarged so no empty corners show
+    const t = Math.abs(f.tilt), z = Math.cos(t) + Math.sin(t) * Math.max(w / h, h / w);
+    g += `,rotate=${f.tilt.toFixed(5)}:ow=iw:oh=ih:bilinear=1,crop=${Math.max(2, Math.round(w / z))}:${Math.max(2, Math.round(h / z))},scale=${w}:${h}:flags=bicubic`;
+  }
+  if (f.soft) {
+    soften(f.soft[0] * u, 'normal', f.soft[1], 's');
+    soften(f.soft[2] * u, 'normal', f.soft[3], 'h');
+  }
+  // (haldclut mixes up the colour channels on planar RGB, so it gets packed RGB)
+  if (f.clut) g += `,format=rgb24[xl];[${n++}:v]format=rgb24[xk];[xl][xk]haldclut,format=gbrp`;
+  if (f.shift) {
+    const dx = Math.max(1, Math.round(f.shift * u));
+    g += `,rgbashift=rh=${-dx}:bh=${dx}`;
+  }
+  if (f.glow) soften(f.glow[0] * u, 'screen', f.glow[1], 'g');
+  if (f.screen) g += `[xm];[${n++}:v]scale=${w}:${h}:flags=bicubic,format=gbrp[xn];[xm][xn]blend=all_mode=screen`;
+  if (f.top) g += `[xo];[${n++}:v]scale=${w}:${h}:flags=bicubic[xp];[xo][xp]overlay=format=gbrp`;
+  // Grain changes on every frame, as it does on film. It is brightness noise, so it is added away from RGB.
+  const grain = Math.min(60, Math.round(Math.hypot(70 * f.noise, 80 * f.grain)));
+  if (grain >= 2) g += `,format=yuv444p,noise=c0s=${grain}:c0f=t+u,format=gbrp`;
+  return g;
+}
+const fxInputs = (o) => (o.fx ? [o.fx.clut, o.fx.screen, o.fx.top].filter(Boolean).flatMap((file) => ['-i', file]) : []);
+const extraInputs = (o) => (o.overlays || []).length + fxInputs(o).length / 2;
+
+function parseFx(f) {
+  if (!f || typeof f !== 'object') return null;
+  const num = (v, lo, hi) => {
+    v = Number(v || 0);
+    if (!Number.isFinite(v)) throw httpError(400, 'Bad filter settings');
+    return clamp(v, lo, hi);
+  };
+  const pic = (id) => {
+    if (id == null) return null;
+    const file = path.join(WORK, `${id}.png`);
+    if (!/^ov-[a-f0-9]{16}$/.test(id) || !fs.existsSync(file)) throw httpError(400, 'A filter layer was not found — please try again.');
+    return file;
+  };
+  const pair = (a, hi) => (Array.isArray(a) ? a.map((v, i) => num(v, 0, i % 2 ? 1 : hi)) : null);
+  const o = { clut: pic(f.clut), screen: pic(f.screen), top: pic(f.top), tilt: num(f.tilt, -0.2, 0.2), shift: num(f.shift, 0, 0.05),
+    noise: num(f.noise, 0, 1), grain: num(f.grain, 0, 1), soft: pair(f.soft, 0.1), glow: pair(f.glow, 0.1) };
+  if (o.soft && o.soft.length !== 4) throw httpError(400, 'Bad filter settings');
+  if (o.glow && o.glow.length !== 2) throw httpError(400, 'Bad filter settings');
+  return o;
+}
+
+// Captions and stickers (inputs 1..n, one transparent PNG each) are laid over the frames before the
+// loop treatment, in RGB so their colours and edges stay exact. Each can have its own times on screen
+// and its own path across the frame.
+function loopGraph(chain, o, w, h) {
+  let src = `[0:v]${chain}${fxGraph(o, w, h)}`;
+  (o.overlays || []).forEach((v, i) => {
+    const at = `:x='W*(${posExpr(v, 'x')})-w/2':y='H*(${posExpr(v, 'y')})-h/2'`;
+    // Frame times are not exact, so a stretch that runs to the end of the clip is left open-ended
+    // (otherwise the final frame can fall a hair outside it and lose the item) and the others get a
+    // small tolerance.
+    const span = (r) => `between(t,${(r[0] - 0.002).toFixed(3)},${r[1] >= o.clipDur - 0.03 ? '1e6' : (r[1] + 0.002).toFixed(3)})`;
+    const between = (r) => `:enable='${span(r)}'`;
+    if (!v.dyn) {
+      const sw = Math.max(1, Math.round(v.wf * w)), sh = Math.max(1, Math.round(v.hf * h));
+      src += `[b${i}];[${i + 1}:v]scale=${sw}:${sh}:flags=lanczos[s${i}];[b${i}][s${i}]overlay=format=gbrp${at}` +
+        (v.win ? `:enable='${v.win.map(span).join('+')}'` : '');
+      return;
+    }
+    // An item whose size, angle or opacity changes: its picture arrives as a stream of frames, is
+    // turned inside its own square, faded per appearance, and resized frame by frame.
+    const sw = v.wf * w, sh = v.hf * h, size = keyExpr(v.size);
+    const scale = v.size.some((k) => Math.abs(k[1] - v.size[0][1]) > 1e-4)
+      ? `scale=w='max(2,${sw.toFixed(2)}*(${size}))':h='max(2,${sh.toFixed(2)}*(${size}))':eval=frame:flags=bilinear`
+      : `scale=${Math.max(2, Math.round(sw * v.size[0][1]))}:${Math.max(2, Math.round(sh * v.size[0][1]))}:flags=lanczos`;
+    const turn = v.rot.some((k) => Math.abs(k[1]) > 0.01) ? `,rotate=a='(${keyExpr(v.rot)})*PI/180':c=none:ow=iw:oh=ih` : '';
+    const wins = v.win || [null];
+    // An animated mask hides strips along the item's sides. The picture's transparency layer is
+    // pulled out, black blocks are slid over the parts to hide, and it is put back.
+    let head = `[${i + 1}:v]format=rgba`;
+    if (v.mask) {
+      const { pw, ph, box, keys } = v.mask;
+      const [bx, by, bw, bh] = box.map((n) => n.toFixed(5));
+      const sides = [ // [which value, where the block's left edge goes, where its top edge goes]
+        [1, (E) => `if(gt(${E},0.0005),-w+W*(${bx}+${bw}*(${E})),-w-10)`, () => '0'],
+        [3, (E) => `if(gt(${E},0.0005),W*(${bx}+${bw}*(1-(${E}))),W+10)`, () => '0'],
+        [2, () => '0', (E) => `if(gt(${E},0.0005),-h+H*(${by}+${bh}*(${E})),-h-10)`],
+        [4, () => '0', (E) => `if(gt(${E},0.0005),H*(${by}+${bh}*(1-(${E}))),H+10)`],
+      ].filter((d) => keys.some((k) => k[d[0]] > 0.0005));
+      if (sides.length) {
+        head += `,split[mc${i}][ma${i}];[ma${i}]alphaextract,format=gbrp[mp${i}_0]`;
+        sides.forEach((d, n) => {
+          const E = keyExpr(keys.map((k) => [k[0], k[d[0]]]));
+          head += `;color=c=black:s=${pw}x${ph}:r=${o.fps}:d=${(o.clipDur + 1).toFixed(3)}[mk${i}_${n}]` +
+            `;[mp${i}_${n}][mk${i}_${n}]overlay=format=gbrp:x='${d[1](E)}':y='${d[2](E)}'[mp${i}_${n + 1}]`;
+        });
+        head += `;[mp${i}_${sides.length}]extractplanes=g[mg${i}];[mc${i}][mg${i}]alphamerge`;
+      }
+    }
+    src += `[b${i}];${head}${turn}` +
+      (wins.length > 1 ? `,split=${wins.length}${wins.map((_, j) => `[q${i}_${j}]`).join('')}` : `[q${i}_0]`);
+    wins.forEach((r, j) => {
+      let fades = '';
+      if (r) {
+        const fi = Math.min(v.fadeIn, (r[1] - r[0]) / 2), fo = Math.min(v.fadeOut, (r[1] - r[0]) / 2);
+        if (fi > 0.01) fades += `fade=t=in:st=${r[0].toFixed(3)}:d=${fi.toFixed(3)}:alpha=1,`;
+        // A fade-out that runs to the end of the clip finishes one frame after it, so the final frame is not blank.
+        const late = r[1] >= o.clipDur - 0.03 ? 1 / o.fps : 0;
+        if (fo > 0.01) fades += `fade=t=out:st=${(r[1] - fo + late).toFixed(3)}:d=${fo.toFixed(3)}:alpha=1,`;
+      }
+      src += `;[q${i}_${j}]${fades}${scale}[s${i}_${j}];[b${i}${j ? `_${j}` : ''}][s${i}_${j}]overlay=format=gbrp${at}${r ? between(r) : ''}` +
+        (j < wins.length - 1 ? `[b${i}_${j + 1}]` : '');
+    });
+  });
+  if (o.loop === 'bounce') {
+    return `${src},split[f][b];[f]trim=start_frame=1,setpts=PTS-STARTPTS[f2];` +
+      `[b]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[b2];[f2][b2]concat=n=2:v=1:a=0`;
+  }
+  if (o.loop === 'crossfade') {
+    const x = o.fade.toFixed(3);
+    return `${src},split[a][b];[a]trim=start=${x},setpts=PTS-STARTPTS[m];[b]trim=end=${x},setpts=PTS-STARTPTS[h];` +
+      `[m][h]xfade=transition=fade:duration=${x}:offset=${(o.clipDur - 2 * o.fade).toFixed(3)}`;
+  }
+  return src;
+}
+
+// Looks for the cut that loops best, for footage that naturally repeats. A loop is seamless when
+// the frames around the end look like the frames around the start, so several frames on each side
+// of both points are compared (which also makes the motion carry on in the same direction), in
+// colour and at the video's own frame rate. The end may move a lot and the start a little. Every
+// length is tried on tiny frames first; the best start for each length is then judged on bigger ones.
+async function findLoop(job, video, start, dur, crop) {
+  const F = Math.min(60, video.info.fps), total = video.info.duration;
+  const W = 3, WT = [1, 2, 3, 4, 3, 2, 1]; // frames compared on each side of the seam, the nearest counting most
+  const shift = Math.min(1, dur * 0.2); // how far the start may move
+  const maxLen = Math.min(MAX_CLIP, Math.max(dur * 1.5, dur + 2));
+  const minLen = Math.max(0.5, dur * 0.5);
+  const t0 = Math.max(0, Math.round((start - shift - W / F) * F) / F);
+  const t1 = Math.min(total, start + shift + maxLen + (W + 2) / F);
+  const NW = 64, NH = 36, P = NW * NH * 3;
+  job.message = 'Reading frames';
+  const { stdout: px } = await run('ffmpeg', ['-v', 'error', '-ss', t0.toFixed(3), '-t', (t1 - t0).toFixed(3),
+    '-i', video.path, '-vf', `${frameOf(video, crop).filter}fps=${F.toFixed(3)},scale=${NW}:${NH}:flags=area${tonemap(video.info)},format=rgb24`,
+    '-f', 'rawvideo', 'pipe:1'], { job, collect: true });
+  const n = Math.floor(px.length / P);
+  job.message = 'Comparing frames';
+  // Tiny copies (16x9) for the first pass.
+  const CW = NW / 4, CH = NH / 4, Q = CW * CH * 3, small = new Float32Array(n * Q);
+  for (let f = 0; f < n; f++) {
+    for (let y = 0; y < NH; y++) {
+      for (let x = 0; x < NW; x++) {
+        const o = f * P + (y * NW + x) * 3, q = f * Q + ((y >> 2) * CW + (x >> 2)) * 3;
+        small[q] += px[o] / 16; small[q + 1] += px[o + 1] / 16; small[q + 2] += px[o + 2] / 16;
+      }
+    }
+  }
+  const diff = (buf, len, a, b) => {
+    let sum = 0;
+    for (let i = 0, ao = a * len, bo = b * len; i < len; i++) {
+      const d = buf[ao + i] - buf[bo + i];
+      sum += d * d;
+    }
+    return sum / len;
+  };
+  // How unlike the surroundings of frame s and frame e are.
+  const seam = (buf, len, s, e, memo) => {
+    let sum = 0, wt = 0;
+    for (let j = -W; j <= W; j++) {
+      const a = s + j, b = e + j;
+      if (a < 0 || b >= n) continue;
+      let d;
+      if (memo) {
+        const key = a * n + b;
+        d = memo.get(key);
+        if (d === undefined) memo.set(key, d = diff(buf, len, a, b));
+      } else d = diff(buf, len, a, b);
+      sum += WT[j + W] * d;
+      wt += WT[j + W];
+    }
+    return sum / wt;
+  };
+  const s0 = Math.round((start - t0) * F), sr = Math.round(shift * F);
+  const sLo = Math.max(0, s0 - sr), sHi = Math.min(n - 2, s0 + sr);
+  const kLo = Math.ceil(minLen * F), kHi = Math.floor(maxLen * F + 1e-6), k0 = dur * F;
+  // Among equally good cuts, the one nearest to what was selected wins.
+  const lean = (s, k) => 1 + 0.15 * Math.abs(s - s0) / Math.max(1, sr) + 0.15 * Math.abs(k - k0) / k0;
+  const memo = new Map(), perLen = new Map();
+  for (let s = sLo; s <= sHi; s++) {
+    for (let k = kLo; k <= kHi && s + k < n; k++) {
+      const score = (seam(small, Q, s, s + k, memo) + 4) * lean(s, k);
+      const p = perLen.get(k);
+      if (!p || score < p.score) perLen.set(k, { s, k, score });
+    }
+    if (job.cancelled) throw new Error('cancelled');
+  }
+  if (!perLen.size) throw new Error('There is not enough footage around the selection to search for a loop.');
+  const fine = [];
+  for (const c of perLen.values()) {
+    for (const s of [c.s - 1, c.s, c.s + 1]) { // the tiny frames may be one frame off
+      if (s < sLo || s > sHi || s + c.k >= n) continue;
+      const raw = seam(px, P, s, s + c.k);
+      fine.push({ s, k: c.k, raw, score: (raw + 4) * lean(s, c.k) }); // +4: differences this small cannot be seen, so nearness decides
+    }
+  }
+  fine.sort((p, q) => p.score - q.score);
+  const picks = []; // the best cut, then the best ones of clearly different lengths
+  for (const c of fine) {
+    if (picks.length && Math.sqrt(c.raw) > Math.max(2, 1.5 * Math.sqrt(picks[0].raw))) continue; // not worth offering
+    if (picks.every((p) => Math.abs(p.k - c.k) > Math.max(3, 0.2 * F))) picks.push(c);
+    if (picks.length === 4) break;
+  }
+  let step = 0;
+  for (let i = sLo + 1; i < n; i++) step += diff(px, P, i, i - 1);
+  step = Math.sqrt(step / Math.max(1, n - 1 - sLo));
+  const out = picks.map((c) => ({ start: t0 + c.s / F, end: t0 + (c.s + c.k) / F, seam: Math.sqrt(c.raw) }));
+  return { ...out[0], step, picks: out };
+}
+
+// Follows a point through the selection so a sticker can ride on it. Works on small colour frames:
+// a patch around the point is searched for in each next frame and slowly refreshed, so gradual
+// changes in appearance are tolerated. The user can pin the target on several frames ("fix
+// points"); between two of them the path is a blend of following forward from the earlier one and
+// backward from the later one, so it passes exactly through both. Every frame is marked as found
+// or lost, which the editor shows on its timeline.
+async function trackPoint(job, video, start, dur, anchors, size) {
+  const { width, height, fps } = video.info;
+  const k = Math.min(1, 384 / Math.max(width, height));
+  const tw = Math.max(16, Math.round(width * k)), th = Math.max(16, Math.round(height * k));
+  const F = Math.min(fps, dur > 20 ? 15 : 30);
+  job.message = 'Reading frames';
+  const { stdout: px } = await run('ffmpeg', ['-v', 'error', '-ss', start.toFixed(3), '-t', dur.toFixed(3), '-i', video.path,
+    '-vf', `fps=${F.toFixed(3)},scale=${tw}:${th}:flags=area${tonemap(video.info)},format=rgb24`, '-f', 'rawvideo', 'pipe:1'], { job, collect: true });
+  const N = tw * th * 3, n = Math.floor(px.length / N);
+  if (n < 1) throw new Error('Could not read frames from the selection.');
+  const hp = clamp(Math.round(0.4 * size * th), 7, 24), P = 2 * hp + 1; // patch half-size, from the size of the item
+  const R = Math.round(0.07 * Math.max(tw, th)); // how far the point may move between two frames
+  const offs = (f, cx, cy, i, j) => f * N + (clamp(cy - hp + j, 0, th - 1) * tw + clamp(cx - hp + i, 0, tw - 1)) * 3;
+  const grab = (f, cx, cy) => {
+    const t = new Float32Array(P * P * 3);
+    for (let j = 0; j < P; j++) {
+      for (let i = 0; i < P; i++) {
+        const o = offs(f, cx, cy, i, j), q = (j * P + i) * 3;
+        t[q] = px[o]; t[q + 1] = px[o + 1]; t[q + 2] = px[o + 2];
+      }
+    }
+    return t;
+  };
+  // The middle of the patch counts most: its edges are mostly background, which changes as the target moves.
+  const wgt = new Float32Array(P * P);
+  for (let j = 0; j < P; j++) for (let i = 0; i < P; i++) wgt[j * P + i] = Math.exp(-((i - hp) ** 2 + (j - hp) ** 2) / (2 * (0.45 * hp) ** 2));
+  const cost = (f, cx, cy, tpl, step) => {
+    let sum = 0, c = 0;
+    for (let j = 0; j < P; j += step) {
+      for (let i = 0; i < P; i += step) {
+        const o = offs(f, cx, cy, i, j), q = (j * P + i) * 3, w = wgt[j * P + i];
+        sum += w * (Math.abs(px[o] - tpl[q]) + Math.abs(px[o + 1] - tpl[q + 1]) + Math.abs(px[o + 2] - tpl[q + 2]));
+        c += w;
+      }
+    }
+    return sum / (3 * c);
+  };
+
+  const byFrame = new Map();
+  for (const a of anchors) {
+    const fr = clamp(Math.round((a.t - start) * F), 0, n - 1);
+    byFrame.set(fr, { f: fr, x: clamp(a.x, 0, 1) * tw - 0.5, y: clamp(a.y, 0, 1) * th - 0.5 });
+  }
+  const A = [...byFrame.values()].sort((p, q) => p.f - q.f);
+  const total = Math.max(1, n - 1 + A[A.length - 1].f - A[0].f);
+  let done = 0;
+  job.message = 'Following the point';
+
+  // Follows from one fix point in one direction, up to and including frame `end`.
+  const runFrom = async (a, dir, end) => {
+    const out = [];
+    out[a.f] = { x: a.x, y: a.y, ok: 1 };
+    const tpl = grab(a.f, Math.round(a.x), Math.round(a.y));
+    let cx = a.x, cy = a.y, vx = 0, vy = 0, miss = 0;
+    for (let f = a.f + dir; dir > 0 ? f <= end : f >= end; f += dir) {
+      if (job.cancelled) throw new Error('cancelled');
+      const gx = Math.round(clamp(cx + vx, 0, tw - 1)), gy = Math.round(clamp(cy + vy, 0, th - 1)); // expected position
+      let best = null, sumAll = 0, count = 0;
+      const reach = Math.min(R * 3, R + miss * 4); // look further afield the longer the target has been missing
+      for (let dy = -reach; dy <= reach; dy += 2) {
+        for (let dx = -reach; dx <= reach; dx += 2) {
+          const raw = cost(f, gx + dx, gy + dy, tpl, 2);
+          sumAll += raw; count++;
+          const c = raw + 0.05 * Math.hypot(dx, dy); // prefer staying on course
+          if (!best || c < best.c) best = { c, x: gx + dx, y: gy + dy };
+        }
+      }
+      let fine = null;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const c = cost(f, best.x + dx, best.y + dy, tpl, 1);
+          if (!fine || c < fine.c) fine = { c, x: best.x + dx, y: best.y + dy };
+        }
+      }
+      // A good match is either close to the patch outright, or clearly better than everywhere else nearby
+      // (the target is still there but its surroundings changed).
+      let ok = 1;
+      if (fine.c > 22 && (fine.c > 90 || fine.c > 0.55 * sumAll / count)) { // hidden or gone: keep drifting the way it was going
+        ok = 0;
+        miss++;
+        vx *= 0.9; vy *= 0.9;
+        cx = clamp(cx + vx, 0, tw - 1); cy = clamp(cy + vy, 0, th - 1);
+      } else {
+        miss = 0;
+        const sub = (l, r) => { // sub-pixel position from the costs either side of the best match
+          const d = l - 2 * fine.c + r;
+          return d > 1e-6 ? clamp((l - r) / (2 * d), -0.5, 0.5) : 0;
+        };
+        const nx = clamp(fine.x + sub(cost(f, fine.x - 1, fine.y, tpl, 1), cost(f, fine.x + 1, fine.y, tpl, 1)), 0, tw - 1);
+        const ny = clamp(fine.y + sub(cost(f, fine.x, fine.y - 1, tpl, 1), cost(f, fine.x, fine.y + 1, tpl, 1)), 0, th - 1);
+        vx = nx - cx; vy = ny - cy; cx = nx; cy = ny;
+        const g = grab(f, fine.x, fine.y); // refresh the patch, faster when the surroundings are changing
+        const mix = fine.c < 22 ? 0.1 : 0.25;
+        for (let i = 0; i < g.length; i++) tpl[i] = tpl[i] * (1 - mix) + g[i] * mix;
+      }
+      out[f] = { x: cx, y: cy, ok };
+      job.progress = Math.min(0.99, ++done / total);
+      if (done % 8 === 0) await new Promise(setImmediate);
+    }
+    return out;
+  };
+
+  const fw = [], bw = [];
+  for (let i = 0; i < A.length; i++) {
+    fw.push(await runFrom(A[i], 1, i + 1 < A.length ? A[i + 1].f : n - 1));
+    bw.push(await runFrom(A[i], -1, i > 0 ? A[i - 1].f : 0));
+  }
+  const pts = new Array(n);
+  for (let f = 0; f < n; f++) {
+    if (f <= A[0].f) { pts[f] = bw[0][f]; continue; }
+    const last = A.length - 1;
+    if (f >= A[last].f) { pts[f] = fw[last][f]; continue; }
+    let i = 0;
+    while (A[i + 1].f < f) i++;
+    if (A[i + 1].f === f) { pts[f] = fw[i + 1][f]; continue; }
+    const a = fw[i][f], b = bw[i + 1][f], u = (f - A[i].f) / (A[i + 1].f - A[i].f);
+    // A pass that has lost the target says nothing useful while the other one still has it.
+    const both = a.ok === b.ok;
+    const wa = (1 - u) * (both || a.ok ? 1 : 0) + 1e-6, wb = u * (both || b.ok ? 1 : 0) + 1e-6;
+    const apart = Math.hypot(a.x - b.x, a.y - b.y) > 1.5 * hp; // the two passes ended up on different things
+    pts[f] = { x: (a.x * wa + b.x * wb) / (wa + wb), y: (a.y * wa + b.y * wb) / (wa + wb),
+      ok: (wa >= wb ? a.ok : b.ok) && !(a.ok && b.ok && apart) ? 1 : 0 };
+  }
+  // Light smoothing takes the last bit of jitter out of the path (fix points stay exactly where they were put).
+  const sm = pts.map((p, i) => {
+    const l = pts[Math.max(0, i - 1)], r = pts[Math.min(n - 1, i + 1)];
+    return byFrame.has(i) ? p : { x: (l.x + 2 * p.x + r.x) / 4, y: (l.y + 2 * p.y + r.y) / 4 };
+  });
+  return { start, fps: F, ok: pts.map((p) => p.ok).join(''),
+    pts: sm.map((p) => [+((p.x + 0.5) / tw).toFixed(5), +((p.y + 0.5) / th).toFixed(5)]) };
+}
+
+// Followed stickers make long filter graphs; those go to ffmpeg in a file rather than on the command line.
+async function withGraph(graph, fn) {
+  if (graph.length < 6000) return fn(['-filter_complex', graph]);
+  const file = path.join(WORK, `fg-${newId()}.txt`);
+  await fsp.writeFile(file, graph);
+  try { return await fn(['-/filter_complex', file]); } finally { await rm(file); }
+}
+// Still pictures are read once; animated ones are fed in as a stream of frames so time-based filters can work on them.
+const overlayInputs = (o) => (o.overlays || []).flatMap((v) => (v.dyn
+  ? ['-loop', '1', '-framerate', String(o.fps), '-t', (o.clipDur + 1).toFixed(3), '-i', v.file] : ['-i', v.file]));
+
+// Quick low-res video of the loop exactly as it will be cut (crop, crossfade or bounce, frame rate),
+// played through three times so the seam can be judged before spending time on the real encode.
+async function makePreview(job, video, o) {
+  const frame = frameOf(video, o.crop);
+  const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+  const w = even(Math.min(frame.width, 480));
+  const h = even(w * frame.height / frame.width);
+  const graph = loopGraph(`${frame.filter}setpts=PTS/${o.speed},fps=${o.fps},scale=${w}:${h}:flags=bicubic,setsar=1${tonemap(video.info)}`, o, w, h);
+  const repeats = o.outDur <= 20 ? 3 : 1;
+  const name = `pv-${newId()}.mp4`;
+  await withGraph(`${graph}${repeats > 1 ? `,loop=loop=${repeats - 1}:size=32767` : ''},format=yuv420p`, (fg) => run('ffmpeg',
+    ['-v', 'error', '-y', '-ss', o.start.toFixed(3), '-t', o.dur.toFixed(3), '-i', video.path, ...overlayInputs(o), ...fxInputs(o), ...fg,
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-an', '-movflags', '+faststart',
+      '-progress', 'pipe:1', '-nostats', path.join(WORK, name)], {
+      job,
+      onStdout: (d) => {
+        const m = /out_time_(?:us|ms)=(\d+)/.exec(d.toString());
+        if (m) job.progress = clamp(Number(m[1]) / 1e6 / (o.outDur * repeats), 0, 0.99);
+      },
+    }));
+  if (video.preview) await rm(path.join(WORK, video.preview));
+  video.preview = name;
+  return { url: `/preview/${name}`, outDur: o.outDur, repeats };
+}
+
+// ---------- analysis ----------
+// Encodes a short sample of the selection at every fps/compression combination and returns a size
+// model: bytes-per-second at a reference width, plus how size grows with width (size ∝ width^p).
+
+async function analyze(job, video, start, dur, encoder, crop, speed) {
+  const info = video.info;
+  const frame = frameOf(video, crop);
+  const levels = ENCODERS[encoder];
+  const chunk = clamp(1.2 * speed, 0.3, 6); // source seconds per sample chunk (about 1.2 s of GIF each)
+  const parts = dur <= chunk * 3 + 0.3
+    ? [[start, dur]]
+    : [0, (dur - chunk) / 2, dur - chunk].map((o) => [start + o, chunk]);
+  const sampleDur = parts.reduce((a, p) => a + p[1], 0) / speed;
+  const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+  const ws = even(Math.min(frame.width, 640));
+  const hs = even(ws * frame.height / frame.width);
+  const sample = path.join(WORK, `${job.id}-sample.mp4`);
+
+  try {
+    job.message = 'Sampling the selection';
+    const args = ['-v', 'error', '-y'];
+    for (const [s, t] of parts) args.push('-ss', s.toFixed(3), '-t', t.toFixed(3), '-i', video.path);
+    const src = parts.length > 1
+      ? parts.map((_, i) => `[${i}:v]`).join('') + `concat=n=${parts.length}:v=1:a=0,`
+      : '[0:v]';
+    args.push('-filter_complex',
+      `${src}${frame.filter}setpts=PTS/${speed},fps=${Math.min(info.fps, 60).toFixed(3)},scale=${ws}:${hs}:flags=lanczos,setsar=1${tonemap(info)}`,
+      '-c:v', 'libx264', '-crf', '10', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-an', sample);
+    await run('ffmpeg', args, { job });
+
+    // Slowing down spreads the source frames out, so higher GIF frame rates would only repeat frames.
+    const fpsList = fpsOptions(Math.min(info.fps * speed, 60));
+    const w2 = Math.min(ws, 480);
+    const w1 = Math.round(w2 * 2 / 3);
+    const midFps = fpsList[Math.min(1, fpsList.length - 1)];
+
+    const tasks = [];
+    for (const c of levels) {
+      for (const f of fpsList) tasks.push({ c, f, w: w1 });
+      tasks.push({ c, f: midFps, w: w2, forExponent: true });
+    }
+    let done = 0;
+    job.message = 'Test-encoding options';
+    const sizes = await pool(tasks, encoder === 'gifski' ? Math.max(2, PARALLEL >> 1) : PARALLEL, async (t) => {
+      const h = Math.max(2, Math.round(t.w * frame.height / frame.width));
+      let bytes;
+      if (encoder === 'gifski') {
+        bytes = await runGifski(job, ['-v', 'error', '-i', sample,
+          '-vf', `fps=${t.f},scale=${t.w}:${h}:flags=lanczos:out_color_matrix=bt709`], t.c, t.f, t.w, h, null);
+      } else {
+        const filter = `fps=${t.f},scale=${t.w}:${h}:flags=lanczos${t.c.denoise ? ',' + DENOISE : ''},split[a][b];` +
+          `[a]palettegen=max_colors=${t.c.colors}:stats_mode=full[p];` +
+          `[b][p]paletteuse=dither=${t.c.dither}:diff_mode=rectangle`;
+        ({ bytes } = await run('ffmpeg',
+          ['-v', 'error', '-i', sample, '-filter_complex', filter, '-f', 'gif', 'pipe:1'], { job }));
+      }
+      job.progress = ++done / tasks.length;
+      return bytes;
+    });
+
+    const rates = {};
+    const comps = [];
+    for (const c of levels) {
+      rates[c.id] = {};
+      let s1 = 0, s2 = 0;
+      tasks.forEach((t, i) => {
+        if (t.c !== c) return;
+        if (t.forExponent) s2 = sizes[i];
+        else {
+          rates[c.id][t.f] = sizes[i] / sampleDur;
+          if (t.f === midFps) s1 = sizes[i];
+        }
+      });
+      const p = w2 > w1 && s1 > 0 && s2 > 0 ? clamp(Math.log(s2 / s1) / Math.log(w2 / w1), 1.0, 2.3) : 1.8;
+      comps.push({ id: c.id, label: c.label, desc: c.desc, q: c.q, p });
+    }
+    return { encoder, start, dur, w1, fpsList, comps, rates };
+  } finally {
+    await rm(sample);
+  }
+}
+
+// ---------- final encode ----------
+// Encodes at the estimated width, measures the real file, and adjusts the width until the GIF lands
+// just under the target (or at source resolution, whichever comes first).
+
+async function encodeOnce(job, video, o, comp, w, file) {
+  const info = video.info;
+  const frame = frameOf(video, o.crop);
+  const h = Math.max(2, Math.round(w * frame.height / frame.width));
+  const gifski = o.encoder === 'gifski';
+  const matrix = gifski && !info.hdr ? ':out_color_matrix=bt709' : ''; // the tone-map chain already ends in bt709
+  const graph = loopGraph(`${frame.filter}setpts=PTS/${o.speed},fps=${o.fps},scale=${w}:${h}:flags=lanczos${matrix},setsar=1` +
+    `${tonemap(info)}${comp.denoise ? ',' + DENOISE : ''}`, o, w, h) +
+    (gifski && (o.overlays.length || o.fx) ? ',scale=out_color_matrix=bt709,format=yuv444p' : ''); // back from RGB for gifski
+  const input = ['-ss', o.start.toFixed(3), '-t', o.dur.toFixed(3), '-i', video.path, ...overlayInputs(o), ...fxInputs(o)];
+  const progress = (t) => { job.progress = clamp(t / o.outDur, 0, 0.99); };
+  if (gifski) {
+    await withGraph(graph, (fg) => runGifski(job, ['-v', 'error', ...input, ...fg, '-progress', 'pipe:2', '-nostats'],
+      comp, o.fps, w, h, file, progress, o.repeat));
+    return { size: (await fsp.stat(file)).size, height: h };
+  }
+  const pal = file + '.png';
+  try {
+    await withGraph(`${graph},palettegen=max_colors=${comp.colors}:stats_mode=full`, (fg) => run('ffmpeg',
+      ['-v', 'error', '-y', ...input, ...fg, '-frames:v', '1', '-update', '1', pal], { job }));
+    await withGraph(`${graph}[x];[x][${extraInputs(o) + 1}:v]paletteuse=dither=${comp.dither}:diff_mode=rectangle`, (fg) => run('ffmpeg',
+      ['-v', 'error', '-y', ...input, '-i', pal, ...fg, '-loop', o.repeat ? '0' : '-1', '-progress', 'pipe:1', '-nostats', file], {
+        job,
+        onStdout: (d) => {
+          const m = /out_time_(?:us|ms)=(\d+)/.exec(d.toString());
+          if (m) progress(Number(m[1]) / 1e6);
+        },
+      }));
+  } finally {
+    await rm(pal);
+  }
+  return { size: (await fsp.stat(file)).size, height: h };
+}
+
+async function encodeGif(job, video, o) {
+  const info = frameOf(video, o.crop); // width limit is the cropped picture
+  const comp = ENCODERS[o.encoder].find((c) => c.id === o.comp);
+  const T = o.targetBytes;
+  const outId = newId();
+  let p = clamp(o.p || 1.8, 0.8, 2.5);
+  let w = clamp(Math.round(o.width), 16, info.width);
+  let lo = null; // best attempt at or under target
+  let hi = null; // smallest attempt over target
+  let prev = null;
+  const tried = new Set();
+  let attempts = 0;
+
+  try {
+    while (attempts < 6) {
+      attempts++;
+      job.progress = 0;
+      job.message = `Pass ${attempts}: encoding at ${w}px wide`;
+      const file = path.join(WORK, `${outId}-${attempts}.gif`);
+      const { size, height } = await encodeOnce(job, video, o, comp, w, file);
+      tried.add(w);
+      if (size <= T) {
+        if (lo) await rm(lo.file);
+        lo = { w, height, size, file };
+      } else {
+        if (!hi || w < hi.w) hi = { w, size };
+        await rm(file);
+      }
+      if (lo && (lo.size >= 0.92 * T || lo.w >= info.width)) break;
+
+      if (prev && prev.w !== w && prev.size !== size) {
+        p = clamp(Math.log(size / prev.size) / Math.log(w / prev.w), 0.8, 2.5);
+      }
+      prev = { w, size };
+      const min = lo ? lo.w + 1 : 16;
+      const max = hi ? hi.w - 1 : info.width;
+      if (min > max) break;
+      let next = Math.round(w * Math.pow(0.97 * T / size, 1 / p));
+      if (next < min || next > max) next = lo && hi ? Math.round((lo.w + hi.w) / 2) : clamp(next, min, max);
+      if (tried.has(next)) break;
+      w = next;
+    }
+    if (!lo) throw new Error('Could not get under the target size even at a tiny resolution. Try a shorter clip, lower frame rate, or a bigger target.');
+    const name = `${outId}.gif`;
+    await fsp.rename(lo.file, path.join(OUT, name));
+    return {
+      url: `/out/${name}`,
+      downloadName: `${crypto.randomBytes(5).toString('hex')}.gif`,
+      size: lo.size, width: lo.w, height: lo.height, fps: o.fps, dur: o.outDur, start: o.start,
+      loop: o.loop, fade: o.fade, speed: o.speed, repeat: o.repeat, cropped: !!o.crop, overlay: o.overlays.length > 0, filtered: !!o.fx,
+      comp: comp.label, encoder: o.encoder, targetBytes: T, attempts, requestedWidth: Math.round(o.width),
+    };
+  } catch (e) {
+    if (lo) await rm(lo.file);
+    throw e;
+  }
+}
+
+// ---------- http ----------
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.gif': 'image/gif', '.mp4': 'video/mp4', '.png': 'image/png' };
+
+function json(res, status, body) {
+  const s = JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(s), 'Cache-Control': 'no-store' });
+  res.end(s);
+}
+
+async function readJson(req) {
+  const chunks = [];
+  let n = 0;
+  for await (const c of req) {
+    n += c.length;
+    if (n > 1e6) throw httpError(413, 'Request too large');
+    chunks.push(c);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { throw httpError(400, 'Bad JSON'); }
+}
+
+function sendFile(req, res, file, headers = {}) {
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) return json(res, 404, { error: 'Not found' });
+    let start = 0, end = st.size - 1, code = 200;
+    const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (r && (r[1] || r[2])) {
+      if (r[1] === '') start = Math.max(0, st.size - Number(r[2]));
+      else {
+        start = Number(r[1]);
+        if (r[2]) end = Math.min(end, Number(r[2]));
+      }
+      if (start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+        return res.end();
+      }
+      code = 206;
+    }
+    const h = { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache', ...headers };
+    if (code === 206) h['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
+    res.writeHead(code, h);
+    if (req.method === 'HEAD' || st.size === 0) return res.end();
+    fs.createReadStream(file, { start, end }).pipe(res);
+  });
+}
+
+function parseClip(video, body) {
+  const start = Number(body.start), dur = Number(body.dur);
+  if (!(start >= 0) || !(dur >= 0.2)) throw httpError(400, 'Bad selection');
+  if (dur > MAX_CLIP + 0.01) throw httpError(400, `Selections are limited to ${MAX_CLIP} seconds.`);
+  if (start + dur > video.info.duration + 0.25) throw httpError(400, 'Selection runs past the end of the video');
+  return { start, dur };
+}
+
+// Captions and stickers arrive as one transparent PNG drawn by the browser.
+function parseOverlays(list) {
+  if (!Array.isArray(list)) return [];
+  if (list.length > 24) throw httpError(400, 'That is too many captions and stickers — 24 at most.');
+  const num = (v, lo, hi) => {
+    v = Number(v);
+    if (!Number.isFinite(v)) throw httpError(400, 'Bad caption/sticker settings');
+    return clamp(v, lo, hi);
+  };
+  return list.map((v) => {
+    const file = path.join(WORK, `${v.id}.png`);
+    if (!/^ov-[a-f0-9]{16}$/.test(v.id) || !fs.existsSync(file)) throw httpError(400, 'A caption or sticker picture was not found — please try again.');
+    const o = { file, wf: num(v.wf, 0.0005, 30), hf: num(v.hf, 0.0005, 30), x: num(v.x ?? 0.5, -20, 20), y: num(v.y ?? 0.5, -20, 20) };
+    if (Array.isArray(v.win) && v.win.length && v.win.length <= 40) o.win = v.win.map((r) => [num(r[0], 0, 1e4), num(r[1], 0, 1e4)]);
+    if (v.dyn) {
+      const keys = (a, lo, hi) => {
+        if (!Array.isArray(a) || !a.length || a.length > 80) throw httpError(400, 'Bad caption/sticker keyframes');
+        return a.map((k) => [num(k[0], -1e4, 1e4), num(k[1], lo, hi)]).sort((p, q) => p[0] - q[0]);
+      };
+      Object.assign(o, { dyn: true, size: keys(v.size, 0.001, 1.001), rot: keys(v.rot, -36000, 36000),
+        fadeIn: num(v.fadeIn || 0, 0, 30), fadeOut: num(v.fadeOut || 0, 0, 30) });
+      if (v.mask) {
+        const mk = v.mask;
+        if (!Array.isArray(mk.keys) || !mk.keys.length || mk.keys.length > 80 || !Array.isArray(mk.box) || mk.box.length !== 4) throw httpError(400, 'Bad caption/sticker mask');
+        o.mask = { pw: Math.round(num(mk.pw, 2, 8192)), ph: Math.round(num(mk.ph, 2, 8192)), box: mk.box.map((n) => num(n, 0, 1)),
+          keys: mk.keys.map((k) => [num(k[0], -1e4, 1e4), num(k[1], 0, 1), num(k[2], 0, 1), num(k[3], 0, 1), num(k[4], 0, 1)]).sort((p, q) => p[0] - q[0]) };
+      }
+    }
+    if (v.path && Array.isArray(v.path.pts) && v.path.pts.length >= 2 && v.path.pts.length <= 200) {
+      o.path = { dt: num(v.path.dt, 0.001, 1e3), pts: v.path.pts.map((p) => [num(p[0], -20, 20), num(p[1], -20, 20)]) };
+    }
+    return o;
+  });
+}
+
+async function route(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+  const post = req.method === 'POST';
+  let m;
+
+  if (post && p === '/api/upload') return handleUpload(req, res, url);
+
+  if (post && p === '/api/overlay') {
+    const chunks = [];
+    let n = 0;
+    for await (const c of req) {
+      n += c.length;
+      if (n > 30e6) throw httpError(413, 'The caption/sticker layer is too large');
+      chunks.push(c);
+    }
+    const buf = Buffer.concat(chunks);
+    if (buf.length < 60 || buf.readUInt32BE(0) !== 0x89504e47) throw httpError(400, 'Bad overlay image');
+    const name = `ov-${newId()}`;
+    await fsp.writeFile(path.join(WORK, `${name}.png`), buf);
+    return json(res, 200, { overlay: name });
+  }
+
+  if (post && p === '/api/analyze') {
+    const body = await readJson(req);
+    const video = await getVideo(body.id);
+    const { start, dur } = parseClip(video, body);
+    const encoder = body.encoder || 'ffmpeg';
+    if (!Object.hasOwn(ENCODERS, encoder)) throw httpError(400, 'That encoder is not available');
+    const crop = parseCrop(video, body.crop);
+    const job = createJob('analyze', video.id, (j) => analyze(j, video, start, dur, encoder, crop, parseSpeed(body.speed)));
+    return json(res, 200, { jobId: job.id });
+  }
+
+  if (post && p === '/api/encode') {
+    const body = await readJson(req);
+    const video = await getVideo(body.id);
+    const o = { ...parseClip(video, body), encoder: body.encoder || 'ffmpeg', fps: Number(body.fps), comp: body.comp, width: Number(body.width),
+      targetBytes: Number(body.targetBytes), p: Number(body.p) };
+    if (!Object.hasOwn(ENCODERS, o.encoder)) throw httpError(400, 'That encoder is not available');
+    if (!ENCODERS[o.encoder].some((c) => c.id === o.comp)) throw httpError(400, 'Bad compression level');
+    o.crop = parseCrop(video, body.crop);
+    o.repeat = body.repeat !== false;
+    o.overlays = parseOverlays(body.overlays);
+    o.fx = parseFx(body.fx);
+    applyTiming(o, body);
+    if (!(o.fps >= 1 && o.fps <= 50) || !(o.width >= 16) || !(o.targetBytes >= 50e3)) throw httpError(400, 'Bad encode settings');
+    const job = createJob('encode', video.id, (j) => encodeGif(j, video, o));
+    return json(res, 200, { jobId: job.id });
+  }
+
+  if (post && p === '/api/preview') {
+    const body = await readJson(req);
+    const video = await getVideo(body.id);
+    const o = { ...parseClip(video, body), crop: parseCrop(video, body.crop), fps: clamp(Number(body.fps) || 25, 1, 50),
+      overlays: parseOverlays(body.overlays), fx: parseFx(body.fx) };
+    applyTiming(o, body);
+    const job = createJob('preview', video.id, (j) => makePreview(j, video, o));
+    return json(res, 200, { jobId: job.id });
+  }
+
+  if (post && p === '/api/track') {
+    const body = await readJson(req);
+    const video = await getVideo(body.id);
+    const { start, dur } = parseClip(video, body);
+    const anchors = (Array.isArray(body.anchors) ? body.anchors : []).slice(0, 60)
+      .map((a) => ({ t: Number(a.t), x: Number(a.x), y: Number(a.y) }));
+    if (!anchors.length || !anchors.every((a) => [a.t, a.x, a.y].every(Number.isFinite))) throw httpError(400, 'Bad point to follow');
+    const size = clamp(Number(body.size) || 0.1, 0.01, 1);
+    const job = createJob('track', video.id, (j) => trackPoint(j, video, start, dur, anchors, size));
+    return json(res, 200, { jobId: job.id });
+  }
+
+  if (post && p === '/api/loopfind') {
+    const body = await readJson(req);
+    const video = await getVideo(body.id);
+    const { start, dur } = parseClip(video, body);
+    const crop = parseCrop(video, body.crop);
+    const job = createJob('loopfind', video.id, (j) => findLoop(j, video, start, dur, crop));
+    return json(res, 200, { jobId: job.id });
+  }
+
+  if (post && (m = /^\/api\/proxy\/([a-f0-9]{16})$/.exec(p))) {
+    const video = await getVideo(m[1]);
+    const out = path.join(WORK, `${video.id}-proxy.mp4`);
+    const job = createJob('proxy', video.id, async (j) => {
+      await run('ffmpeg', ['-v', 'error', '-y', '-i', video.path,
+        '-vf', `scale='trunc(min(1280,iw)/2)*2':-2${tonemap(video.info)},format=yuv420p`,
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-an', '-movflags', '+faststart',
+        '-progress', 'pipe:1', '-nostats', out], {
+        job: j,
+        onStdout: (d) => {
+          const t = /out_time_(?:us|ms)=(\d+)/.exec(d.toString());
+          if (t) j.progress = clamp(Number(t[1]) / 1e6 / video.info.duration, 0, 0.99);
+        },
+      });
+      return { url: `/proxy/${video.id}` };
+    });
+    return json(res, 200, { jobId: job.id });
+  }
+
+  if (post && (m = /^\/api\/cancel\/([a-f0-9]{16})$/.exec(p))) {
+    const job = jobs.get(m[1]);
+    if (job && job.state === 'running') cancelJob(job);
+    return json(res, 200, {});
+  }
+
+  if ((m = /^\/api\/job\/([a-f0-9]{16})$/.exec(p))) {
+    const job = jobs.get(m[1]);
+    if (!job) throw httpError(404, 'Job not found');
+    return json(res, 200, { state: job.state, progress: job.progress, message: job.message, result: job.result, error: job.error });
+  }
+
+  if ((m = /^\/thumb\/([a-f0-9]{16})$/.exec(p))) {
+    const video = await getVideo(m[1]);
+    const t = clamp(Number(url.searchParams.get('t')) || 0, 0, Math.max(0, video.info.duration - 0.1));
+    const { stdout } = await run('ffmpeg', ['-v', 'error', '-ss', t.toFixed(2), '-i', video.path, '-frames:v', '1',
+      '-vf', `scale=-2:72${tonemap(video.info)}`, '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '6', 'pipe:1'], { collect: true });
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': stdout.length, 'Cache-Control': 'max-age=3600' });
+    return res.end(stdout);
+  }
+
+  if ((m = /^\/preview\/(pv-[a-f0-9]{16}\.mp4)$/.exec(p))) return sendFile(req, res, path.join(WORK, m[1]));
+
+  if ((m = /^\/source\/([a-f0-9]{16})$/.exec(p))) {
+    const video = await getVideo(m[1]);
+    if (!video.converted) throw httpError(404, 'Not found');
+    return sendFile(req, res, video.path);
+  }
+
+  if ((m = /^\/proxy\/([a-f0-9]{16})$/.exec(p))) return sendFile(req, res, path.join(WORK, `${m[1]}-proxy.mp4`));
+
+  if ((m = /^\/out\/([a-f0-9]{16}\.gif)$/.exec(p))) {
+    const dl = url.searchParams.get('dl');
+    const headers = dl ? { 'Content-Disposition': `attachment; filename="${dl.replace(/[^\w\-. ]+/g, '')}"` } : {};
+    return sendFile(req, res, path.join(OUT, m[1]), headers);
+  }
+
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const file = path.join(PUBLIC, path.normalize(p === '/' ? 'index.html' : decodeURIComponent(p)));
+    if (!file.startsWith(PUBLIC + path.sep)) throw httpError(403, 'Forbidden');
+    return sendFile(req, res, file);
+  }
+  throw httpError(404, 'Not found');
+}
+
+const server = http.createServer((req, res) => {
+  // Local-only tool: reject requests that arrive under another hostname or from another site.
+  const okHosts = [`localhost:${PORT}`, `127.0.0.1:${PORT}`];
+  const origin = req.headers.origin;
+  if (!okHosts.includes(req.headers.host) || (origin && !okHosts.includes(origin.replace(/^https?:\/\//, '')))) {
+    return json(res, 403, { error: 'Forbidden' });
+  }
+  route(req, res).catch((e) => {
+    if (res.headersSent) return res.destroy();
+    json(res, e.status || 500, { error: e.message || 'Server error' });
+  });
+});
+
+async function main() {
+  for (const d of [UPLOADS, WORK, OUT]) {
+    await fsp.mkdir(d, { recursive: true });
+    // Tidy up: drop the app's own copies and outputs once they are more than two days old.
+    for (const f of await fsp.readdir(d)) {
+      const file = path.join(d, f);
+      const st = await fsp.stat(file).catch(() => null);
+      if (st && st.isFile() && Date.now() - st.mtimeMs > 48 * 3600e3) await rm(file);
+    }
+  }
+  for (const tool of ['ffmpeg', 'ffprobe']) {
+    await run(tool, ['-version']).catch(() => {
+      console.error(`\n${tool} was not found on PATH. Install FFmpeg (winget install Gyan.FFmpeg) and restart.\n`);
+      process.exit(1);
+    });
+  }
+  server.listen(PORT, '127.0.0.1', () => console.log(`GIF Maker running at http://localhost:${PORT} (encoders: ${Object.keys(ENCODERS).join(', ')})`));
+}
+
+main();

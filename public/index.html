@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GIF Maker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>GIF Maker</h1>
+  <nav class="tabs" id="tabs">
+    <button data-tab="gif" class="on">GIFs</button><button data-tab="photos">Photo filters</button><button data-tab="edit">Collage &amp; crop</button>
+  </nav>
+  <span id="fileInfo" class="file-info"></span>
+  <button id="newBtn" class="ghost" hidden>Open another video</button>
+</header>
+
+<main>
+ <div id="tabGif">
+  <section id="drop" class="drop">
+    <div class="drop-inner">
+      <h2>Drop a video or GIF here</h2>
+      <p>or</p>
+      <label class="btn primary">Choose a file<input type="file" id="file" accept="video/*,image/gif,.gif,.mkv,.mov,.avi,.webm,.ts" hidden></label>
+      <p class="hint">Pick a moment, set a size budget, and get the best-looking GIF that fits.</p>
+      <div id="uploadBox" hidden>
+        <div class="bar"><i id="uploadBar"></i></div>
+        <p id="uploadMsg" class="hint"></p>
+      </div>
+      <p id="dropErr" class="error" hidden></p>
+    </div>
+  </section>
+
+  <section id="work" class="work" hidden>
+    <div class="left">
+      <div class="player">
+        <video id="video" playsinline muted preload="auto"></video>
+        <canvas id="fxCanvas" class="fx-canvas" hidden></canvas>
+        <div id="ovLayer" class="ov-layer">
+          <canvas id="ovCanvas"></canvas>
+          <div id="ovSel" class="ov-sel" hidden><i data-o="rot" title="Drag to rotate"></i><i data-o="n" title="Drag to stretch"></i><i data-o="s" title="Drag to stretch"></i><i data-o="e" title="Drag to stretch"></i><i data-o="w" title="Drag to stretch"></i><i data-o="size" title="Drag to resize"></i><i data-o="q0" title="Drag to distort"></i><i data-o="q1" title="Drag to distort"></i><i data-o="q2" title="Drag to distort"></i><i data-o="q3" title="Drag to distort"></i></div>
+        </div>
+        <div id="cropLayer" class="crop-layer" hidden>
+          <div id="cropBox" class="crop-box">
+            <i data-c="nw"></i><i data-c="n"></i><i data-c="ne"></i><i data-c="w"></i><i data-c="e"></i><i data-c="sw"></i><i data-c="s"></i><i data-c="se"></i>
+          </div>
+        </div>
+        <video id="pv" class="pv" loop muted playsinline hidden></video>
+        <div id="pvBadge" class="pv-badge" hidden></div>
+        <div id="playerMsg" class="player-msg" hidden></div>
+      </div>
+
+      <div class="transport">
+        <button id="play" class="btn">Play</button>
+        <span id="clock" class="clock">0:00.0</span>
+        <label class="check"><input type="checkbox" id="loop" checked> Loop selection</label>
+        <span class="spacer"></span>
+        <button id="zoomSel" class="ghost">Zoom to selection</button>
+        <button id="zoomAll" class="ghost">Whole video</button>
+      </div>
+
+      <div class="timeline" id="tl">
+        <div class="thumbs" id="thumbs"></div>
+        <div class="shade" id="shadeL"></div>
+        <div class="shade" id="shadeR"></div>
+        <div class="range" id="range">
+          <div class="handle hs" data-h="start"></div>
+          <div class="handle he" data-h="end"></div>
+        </div>
+        <div class="playhead" id="ph"></div>
+      </div>
+      <div class="ov-lanes" id="ovLanes" hidden>
+        <div id="ovLaneRows"></div>
+        <div class="playhead" id="ovPh"></div>
+      </div>
+      <div class="tl-labels"><span id="va"></span><span id="vb"></span></div>
+
+      <div class="selrow">
+        <label>Start <input id="inStart" type="text" inputmode="decimal"></label>
+        <button id="setStart" class="ghost" title="Shortcut: I">Start at playhead</button>
+        <label>End <input id="inEnd" type="text" inputmode="decimal"></label>
+        <button id="setEnd" class="ghost" title="Shortcut: O">End at playhead</button>
+        <label>Length <input id="inLen" type="text" inputmode="decimal"> s</label>
+      </div>
+      <div class="tools">
+        <div class="toolrow">
+          <span class="tool-label">Crop</span>
+          <button id="cropBtn" class="ghost">Edit crop</button>
+          <div class="chips" id="cropAspects" hidden>
+            <button data-a="free">Free</button><button data-a="1">1:1</button><button data-a="1.3333">4:3</button><button data-a="1.7778">16:9</button><button data-a="0.8">4:5</button><button data-a="0.5625">9:16</button>
+          </div>
+          <button id="cropReset" class="ghost" hidden>Reset</button>
+          <span id="cropInfo" class="tool-info"></span>
+        </div>
+        <div class="toolrow">
+          <span class="tool-label">Add on top</span>
+          <button id="addText" class="ghost">+ Caption</button>
+          <button id="addSticker" class="ghost">+ Sticker</button>
+          <label class="ghost" title="Use your own picture as a sticker (PNG with transparency works best)">+ Your image<input type="file" id="stickerFile" accept="image/*" hidden></label>
+          <span id="ovInfo" class="tool-info"></span>
+        </div>
+        <div class="sticker-pick" id="stickerPick" hidden></div>
+        <div class="toolrow" id="ovEdit" hidden>
+          <span class="tool-label" id="ovEditLabel">Caption</span>
+          <span class="ov-texttools" id="ovTextTools">
+            <textarea id="ovText" rows="2" placeholder="Caption text" spellcheck="false"></textarea>
+            <select id="ovFont" title="Font">
+              <option value="impact">Impact</option><option value="bold">Heavy</option><option value="clean">Clean</option>
+              <option value="serif">Serif</option><option value="comic">Comic</option><option value="mono">Mono</option>
+            </select>
+            <div class="chips" id="ovStyle">
+              <button data-style="outline">Outline</button><button data-style="box">Box</button><button data-style="plain">Plain</button>
+            </div>
+            <span class="swatches" id="ovColors">
+              <button data-color="#ffffff"></button><button data-color="#111111"></button><button data-color="#ffe14d"></button><button data-color="#c6f24e"></button><button data-color="#ff4d4d"></button><button data-color="#4dd2ff"></button><button data-color="#ff7ad9"></button>
+              <input type="color" id="ovColor" title="Any colour">
+            </span>
+          </span>
+          <button id="ovFlipH" class="ghost" title="Mirror left to right">Flip ↔</button>
+          <button id="ovFlipV" class="ghost" title="Mirror top to bottom">Flip ↕</button>
+          <button id="ovDistort" class="ghost" title="Drag each corner on its own for skew and perspective">Distort</button>
+          <button id="ovMask" class="ghost" title="Locks the item and lets you hide part of it from any side; keyframes make the hidden part change over time">Mask</button>
+          <button id="ovMaskClear" class="ghost" hidden>Clear mask</button>
+          <button id="ovShapeReset" class="ghost" hidden title="Undo stretching and flipping">Reset shape</button>
+          <button id="ovDup" class="ghost">Duplicate</button>
+          <button id="ovDel" class="ghost">Delete</button>
+        </div>
+        <div class="toolrow" id="ovTimeRow" hidden>
+          <span class="tool-label">Shown</span>
+          <button id="ovIn" class="ghost" title="The item first appears at the frame you are looking at">Appear at playhead</button>
+          <button id="ovOut" class="ghost" title="The item disappears after the frame you are looking at">Disappear at playhead</button>
+          <button id="ovAlways" class="ghost" hidden>Always shown</button>
+          <span id="ovTimeInfo" class="tool-info"></span>
+        </div>
+        <div class="toolrow" id="ovFadeRow" hidden>
+          <span class="tool-label">Fade</span>
+          <span class="tool-info">in</span><div class="chips" id="fadeInChips"><button data-v="0">Off</button><button data-v="0.2">0.2 s</button><button data-v="0.5">0.5 s</button><button data-v="1">1 s</button></div>
+          <span class="tool-info">out</span><div class="chips" id="fadeOutChips"><button data-v="0">Off</button><button data-v="0.2">0.2 s</button><button data-v="0.5">0.5 s</button><button data-v="1">1 s</button></div>
+        </div>
+        <div class="toolrow" id="ovAnimRow" hidden>
+          <span class="tool-label">Animate</span>
+          <button id="ovKey" class="ghost" title="Records its size, angle and position on this frame">Keyframe at playhead</button>
+          <button id="ovKeyClear" class="ghost" hidden>Remove keyframes</button>
+          <span id="ovKeyInfo" class="tool-info"></span>
+        </div>
+        <div class="toolrow" id="ovFollowRow" hidden>
+          <span class="tool-label">Follow</span>
+          <button id="ovFollow" class="btn">Follow motion from this frame</button>
+          <button id="ovUnfollow" class="ghost" hidden>Stop following</button>
+          <button id="ovHideLost" class="ghost" hidden title="Makes the item disappear for the stretches where the target could not be found">Hide where lost</button>
+          <span id="ovFollowInfo" class="tool-info"></span>
+        </div>
+        <div class="toolrow">
+          <span class="tool-label">Speed</span>
+          <div class="chips" id="speedChips">
+            <button data-speed="0.25">0.25×</button><button data-speed="0.5">0.5×</button><button data-speed="0.75">0.75×</button><button data-speed="1">1×</button><button data-speed="1.25">1.25×</button><button data-speed="1.5">1.5×</button><button data-speed="2">2×</button><button data-speed="3">3×</button><button data-speed="4">4×</button>
+          </div>
+          <span id="speedInfo" class="tool-info"></span>
+        </div>
+        <div class="toolrow">
+          <span class="tool-label">Repeat</span>
+          <div class="chips" id="repeatChips">
+            <button data-rep="1">Loop forever</button><button data-rep="0">Play once</button>
+          </div>
+        </div>
+        <div class="toolrow">
+          <span class="tool-label">Seamless loop</span>
+          <div class="chips" id="loopChips">
+            <button data-loop="none">Off</button><button data-loop="crossfade">Crossfade</button><button data-loop="bounce">Bounce</button>
+          </div>
+          <div class="chips" id="fadeChips" hidden>
+            <button data-fade="0.25">0.25 s</button><button data-fade="0.5">0.5 s</button><button data-fade="1">1 s</button>
+          </div>
+        </div>
+        <div class="toolrow">
+          <span class="tool-label"></span>
+          <button id="previewBtn" class="btn" title="Plays the loop as it will be cut, before you create the GIF">Preview loop</button>
+          <button id="findLoop" class="ghost" title="Moves the end point to where the footage best matches the start">Find best loop point</button>
+          <button id="loopNext" class="ghost" hidden title="Steps through the other good loop points that were found">Try another</button>
+          <span id="loopInfo" class="tool-info"></span>
+        </div>
+        <p class="hint" id="loopHint"></p>
+      </div>
+      <p class="hint">Drag the handles to scrub to your start and end. Scroll over the timeline to zoom, Shift+scroll to pan.
+        Keys: Space play, I / O set start / end, ← → step one frame (Shift for 1 s).</p>
+    </div>
+
+    <div class="right">
+      <div class="panel">
+        <div class="panel-head">Target size</div>
+        <div class="target">
+          <input id="target" type="number" min="0.2" step="0.5" value="4"> <span>MB</span>
+          <div class="chips" id="targetChips">
+            <button data-mb="2">2</button><button data-mb="4">4</button><button data-mb="8">8</button><button data-mb="10">10</button><button data-mb="15">15</button><button data-mb="25">25</button>
+          </div>
+        </div>
+        <p class="hint">Counted as 1 MB = 1,000,000 bytes, so the file passes any site's limit.</p>
+        <div id="encoderBox" hidden>
+          <div class="panel-head section">Encoder</div>
+          <div class="chips" id="encoderChips" style="margin-left:0">
+            <button data-enc="gifski" title="Per-frame palettes and temporal dithering. Best-looking GIFs, slower to encode.">gifski · best quality</button>
+            <button data-enc="ffmpeg" title="One shared palette. Faster to analyse and encode.">ffmpeg · faster</button>
+          </div>
+        </div>
+      </div>
+      <details class="panel fx-panel" id="fxPanel">
+        <summary><span class="panel-head">Filters</span><span id="gxSummary" class="tool-info">Off</span></summary>
+        <div class="chips" style="margin:12px 0 0">
+          <button id="gxReal" title="For AI-generated video: makes it read as real camera footage">Natural fix</button>
+          <button id="gxMeasure" class="ghost" hidden title="The fix is sized from one frame. Use this after moving to a frame that shows the clip better.">Measure this frame</button>
+        </div>
+        <label class="pf-slider">Amount <input type="range" id="gxRealAmt" min="10" max="100" value="60" disabled><output>60</output></label>
+        <label class="pf-slider" title="How much it should look like everyday phone footage rather than a professionally lit shot">Amateur <input type="range" id="gxRealAm" min="0" max="100" value="50" disabled><output>50</output></label>
+        <div class="panel-head section">Look</div>
+        <div class="pf-looks" id="gxLooks"></div>
+        <label class="pf-slider">Strength <input type="range" id="gxStrength" min="0" max="100" value="100"><output>100</output></label>
+        <div class="panel-head section">Effects</div>
+        <div class="chips" id="gxFx" style="margin-left:0"></div>
+        <div class="panel-head section">Adjust</div>
+        <label class="pf-slider">Brightness <input type="range" id="gxBright" min="-100" max="100" value="0"><output>0</output></label>
+        <label class="pf-slider">Contrast <input type="range" id="gxContrast" min="-100" max="100" value="0"><output>0</output></label>
+        <label class="pf-slider">Saturation <input type="range" id="gxSat" min="-100" max="100" value="0"><output>0</output></label>
+        <label class="pf-slider">Warmth <input type="range" id="gxWarm" min="-100" max="100" value="0"><output>0</output></label>
+        <div class="chips" style="margin:14px 0 0">
+          <button id="gxCompare" class="ghost">Hold to see original</button>
+          <button id="gxResetAll" class="ghost">Reset filters</button>
+        </div>
+        <p id="gxInfo" class="hint"></p>
+      </details>
+      <div class="panel" id="options"></div>
+    </div>
+  </section>
+
+  <section id="results" class="results"></section>
+ </div>
+
+ <div id="tabPhotos" hidden>
+  <section id="pfDrop" class="drop">
+    <div class="drop-inner">
+      <h2>Drop photos here</h2>
+      <p>or</p>
+      <label class="btn primary">Choose photos<input type="file" id="pfFile" accept="image/*" multiple hidden></label>
+      <p class="hint">Add one photo or a whole batch, pick a look, and download them all at once.<br>Your photos stay on this computer.</p>
+      <p id="pfDropMsg" class="hint" hidden></p>
+    </div>
+  </section>
+
+  <section id="pfWork" class="work" hidden>
+    <div class="left">
+      <div class="pf-stage">
+        <canvas id="pfCanvas" title="Press and hold to see the original"></canvas>
+        <div id="pfBadge" class="pv-badge" hidden>Original</div>
+      </div>
+      <div class="transport">
+        <span id="pfInfo" class="tool-info"></span>
+        <span class="spacer"></span>
+        <button id="pfCompare" class="ghost">Hold to see original</button>
+        <button id="pfReset" class="ghost">Reset</button>
+      </div>
+      <div class="pf-strip" id="pfStrip"></div>
+      <label class="check" id="pfLinkedRow"><input type="checkbox" id="pfLinked" checked> Same look on every photo</label>
+      <p id="pfMsg" class="hint"></p>
+    </div>
+
+    <div class="right">
+      <div class="panel">
+        <div class="panel-head">AI photo fix</div>
+        <div class="chips" style="margin-left:0">
+          <button id="pfReal" title="For AI-generated pictures: makes them read as real photographs">Natural fix</button>
+        </div>
+        <label class="pf-slider">Amount <input type="range" id="pfRealAmt" min="10" max="100" value="60" disabled><output>60</output></label>
+        <label class="pf-slider" title="How much it should look like an everyday snapshot rather than a professionally lit shot">Amateur <input type="range" id="pfRealAm" min="0" max="100" value="50" disabled><output>50</output></label>
+        <p id="pfRealInfo" class="hint"></p>
+      </div>
+      <div class="panel">
+        <div class="panel-head">Look</div>
+        <div class="pf-looks" id="pfLooks"></div>
+        <label class="pf-slider">Strength <input type="range" id="pfStrength" min="0" max="100" value="100"><output>100</output></label>
+      </div>
+      <div class="panel">
+        <div class="panel-head">Effects</div>
+        <div class="chips" id="pfFx" style="margin-left:0"></div>
+        <div class="panel-head section">Face lens</div>
+        <div class="chips" id="pfLens" style="margin-left:0"></div>
+        <p id="pfLensInfo" class="hint">Finds the faces in each photo and fits the lens to them.</p>
+        <div class="panel-head section">Adjust</div>
+        <label class="pf-slider">Brightness <input type="range" id="pfBright" min="-100" max="100" value="0"><output>0</output></label>
+        <label class="pf-slider">Contrast <input type="range" id="pfContrast" min="-100" max="100" value="0"><output>0</output></label>
+        <label class="pf-slider">Saturation <input type="range" id="pfSat" min="-100" max="100" value="0"><output>0</output></label>
+        <label class="pf-slider">Warmth <input type="range" id="pfWarm" min="-100" max="100" value="0"><output>0</output></label>
+      </div>
+      <div class="panel">
+        <div class="panel-head">Save</div>
+        <div class="chips" id="pfFormat" style="margin-left:0">
+          <button data-fmt="jpeg" title="Small files, right for photos">JPEG</button>
+          <button data-fmt="png" title="Lossless and keeps transparency, much larger files">PNG</button>
+        </div>
+        <div class="pf-save">
+          <button id="pfSaveAll" class="btn primary" hidden></button>
+          <button id="pfSaveOne" class="btn"></button>
+          <div class="bar" hidden><i id="pfBar"></i></div>
+          <p id="pfSaveMsg" class="hint">Saved at the photo's full size.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+ </div>
+ <div id="tabEdit" hidden>
+  <section id="ceDrop" class="drop">
+    <div class="drop-inner">
+      <h2>Drop photos here</h2>
+      <p>or</p>
+      <label class="btn primary">Choose photos<input type="file" id="ceFile" accept="image/*" multiple hidden></label>
+      <p class="hint">One photo to crop, rotate or resize it. Several to arrange them into a collage.<br>Your photos stay on this computer.</p>
+      <p id="ceDropMsg" class="hint" hidden></p>
+    </div>
+  </section>
+
+  <section id="ceWork" class="work" hidden>
+    <div class="left">
+      <div class="transport ce-modes">
+        <div class="chips" id="ceModes" style="margin-left:0">
+          <button data-mode="edit">Edit photo</button><button data-mode="collage">Collage</button>
+        </div>
+        <span id="ceInfo" class="tool-info"></span>
+        <span class="spacer"></span>
+        <label class="btn" title="You can also drop photos anywhere on the page, or paste them">+ Add photos<input type="file" id="ceAdd" accept="image/*" multiple hidden></label>
+      </div>
+      <div class="ce-stage" id="ceStage">
+        <div id="ceWrap" class="ce-wrap">
+          <canvas id="ceCanvas"></canvas>
+          <div class="crop-layer edit">
+            <div id="ceCropBox" class="crop-box">
+              <i data-c="nw"></i><i data-c="n"></i><i data-c="ne"></i><i data-c="w"></i><i data-c="e"></i><i data-c="sw"></i><i data-c="s"></i><i data-c="se"></i>
+            </div>
+          </div>
+        </div>
+        <canvas id="ceCollage" hidden></canvas>
+      </div>
+      <p id="ceHint" class="hint"></p>
+      <div class="pf-strip ce-strip" id="ceStrip"></div>
+      <p id="ceMsg" class="hint"></p>
+    </div>
+
+    <div class="right">
+      <div class="panel" id="ceEditPanel">
+        <div class="panel-head">Crop</div>
+        <div class="chips" id="ceAspects" style="margin-left:0"></div>
+        <p id="ceCropInfo" class="hint"></p>
+        <div class="panel-head section">Rotate and flip</div>
+        <div class="ce-row">
+          <button id="ceRotL" class="ghost" title="Quarter turn to the left">⟲ Left</button>
+          <button id="ceRotR" class="ghost" title="Quarter turn to the right">⟳ Right</button>
+          <button id="ceFlipH" class="ghost" title="Mirror left to right">Flip ↔</button>
+          <button id="ceFlipV" class="ghost" title="Mirror top to bottom">Flip ↕</button>
+        </div>
+        <label class="pf-slider" title="Tilts the photo to level a crooked horizon">Straighten <input type="range" id="ceAngle" min="-30" max="30" step="0.5" value="0"><output>0°</output></label>
+        <div class="ce-row" style="margin-top:14px"><button id="ceReset" class="ghost">Reset this photo</button></div>
+      </div>
+      <div class="panel" id="ceColPanel" hidden>
+        <div class="panel-head">Shape</div>
+        <div class="chips" id="ceShapes" style="margin-left:0"></div>
+        <div class="panel-head section">Arrange</div>
+        <div class="chips" id="ceArrange" style="margin-left:0">
+          <button data-free="0" title="Photos fill a tidy grid. Drag the gaps between them to resize the frames.">Grid</button>
+          <button data-free="1" title="Move, resize, turn and overlap each photo however you like">Freeform</button>
+        </div>
+        <div id="ceGridTools">
+          <div class="ce-layouts" id="ceLayouts" style="margin-top:10px"></div>
+          <div class="ce-row" style="margin-top:10px"><button id="ceEven" class="ghost" hidden>Even out sizes</button></div>
+        </div>
+        <div id="ceFreeTools" class="ce-row" style="margin-top:10px" hidden>
+          <button id="ceScatter" class="ghost" title="Tosses the photos across the collage at slight angles">Scatter</button>
+          <button id="ceTidy" class="ghost" title="Puts every photo back where the grid layout has it">Line up as grid</button>
+        </div>
+        <label class="pf-slider">Spacing <input type="range" id="ceGap" min="0" max="8" step="0.5" value="2"><output>2</output></label>
+        <label class="pf-slider">Corners <input type="range" id="ceRound" min="0" max="100" value="0"><output>0</output></label>
+        <div class="panel-head section">Background</div>
+        <span class="swatches" id="ceBgs"></span>
+        <div class="panel-head section">Text and stickers</div>
+        <div class="ce-row">
+          <button id="ceAddText" class="ghost">+ Text</button>
+          <button id="ceAddSticker" class="ghost">+ Sticker</button>
+          <label class="ghost" title="Use your own picture as a sticker (PNG with transparency works best)">+ Your image<input type="file" id="ceStickerFile" accept="image/*" hidden></label>
+        </div>
+        <div class="sticker-pick ce-pick" id="ceStickerPick" hidden></div>
+        <div id="ceItemEdit" class="ce-item" hidden>
+          <div id="ceTextTools" class="ce-item">
+            <textarea id="ceText" rows="2" placeholder="Your text" spellcheck="false"></textarea>
+            <div class="ce-row">
+              <select id="ceFont" title="Font">
+                <option value="impact">Impact</option><option value="bold">Heavy</option><option value="clean">Clean</option>
+                <option value="serif">Serif</option><option value="comic">Comic</option><option value="mono">Mono</option>
+              </select>
+              <div class="chips" id="ceStyle" style="margin-left:0">
+                <button data-style="outline">Outline</button><button data-style="box">Box</button><button data-style="plain">Plain</button>
+              </div>
+            </div>
+            <span class="swatches" id="ceColors"></span>
+          </div>
+          <label class="pf-slider" style="margin-top:0">Size <input type="range" id="ceItemSize" min="2" max="60" value="10"><output>10</output></label>
+          <div class="ce-row">
+            <button id="ceItemDup" class="ghost">Duplicate</button>
+            <button id="ceItemDel" class="ghost" title="Shortcut: Delete">Delete</button>
+          </div>
+          <p class="hint" style="margin:0">Drag it to move it. The square handle resizes, the round one turns.</p>
+        </div>
+        <div class="panel-head section">Selected photo</div>
+        <label class="pf-slider">Zoom <input type="range" id="ceZoom" min="100" max="400" value="100"><output>100</output></label>
+        <div class="ce-row" style="margin-top:14px">
+          <button id="ceEditThis" class="ghost">Crop or rotate it</button>
+          <button id="ceShuffle" class="ghost">Shuffle photos</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">Save</div>
+        <div class="chips" id="ceSizes" style="margin-left:0" title="Length of the longest side"></div>
+        <div class="chips" id="ceFormat" style="margin-left:0;margin-top:8px">
+          <button data-fmt="jpeg" title="Small files, right for photos">JPEG</button>
+          <button data-fmt="png" title="Lossless and keeps transparency, much larger files">PNG</button>
+        </div>
+        <div class="pf-save">
+          <button id="ceSave" class="btn primary"></button>
+          <button id="ceSend" class="btn" title="Carries the result over to the Photo filters tab">Open in Photo filters</button>
+          <p id="ceSaveMsg" class="hint"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+ </div>
+</main>
+
+<script src="app.js"></script>
+<script src="filters.js"></script>
+<script src="gifx.js"></script>
+<script src="collage.js"></script>
+</body>
+</html>

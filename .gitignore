@@ -1,0 +1,5 @@
+# Uploaded videos, working files and rendered GIFs (recreated on start)
+data/
+
+node_modules/
+*.log
