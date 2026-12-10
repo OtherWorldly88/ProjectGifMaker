@@ -37,7 +37,7 @@ const fadeFor = (len) => Math.min(S.loop.fade, len / S.speed / 3);
 function outLenFor(len, fps) {
   len /= S.speed;
   if (S.loop.mode === 'bounce') return Math.max(len, 2 * len - 2 / fps);
-  if (S.loop.mode === 'crossfade') return len - Math.min(S.loop.fade, len / 3);
+  if (S.loop.mode === 'crossfade' || S.loop.mode === 'morph') return len - Math.min(S.loop.fade, len / 3);
   return len;
 }
 const targetBytes = () => clamp(Number($('#target').value) || 4, 0.2, 500) * MB;
@@ -703,7 +703,7 @@ function renderLoop() {
   for (const b of document.querySelectorAll('#repeatChips button')) b.classList.toggle('on', (b.dataset.rep === '1') === L.repeat);
   for (const b of document.querySelectorAll('#loopChips button')) b.classList.toggle('on', b.dataset.loop === L.mode);
   for (const b of document.querySelectorAll('#fadeChips button')) b.classList.toggle('on', Number(b.dataset.fade) === L.fade);
-  $('#fadeChips').hidden = L.mode !== 'crossfade';
+  $('#fadeChips').hidden = L.mode !== 'crossfade' && L.mode !== 'morph';
   for (const b of document.querySelectorAll('#speedChips button')) b.classList.toggle('on', Number(b.dataset.speed) === S.speed);
   if (S.info) {
     vid.playbackRate = S.speed; // the source player previews the speed too
@@ -714,6 +714,7 @@ function renderLoop() {
   const fade = S.info ? fadeFor(selLen()) : L.fade;
   $('#loopHint').textContent = {
     none: 'The GIF cuts from the last frame straight back to the first.',
+    morph: `The last ${fade.toFixed(2)} s is reshaped into the start of the clip: whatever moved between the two slides into place, rather than one picture fading through the other. Works best when the end and the start show the same things in different positions. The GIF comes out ${fade.toFixed(2)} s shorter than the selection.`,
     crossfade: `The start of the clip is dissolved over the last ${fade.toFixed(2)} s, so the end flows back into the beginning with no jump. The GIF comes out ${fade.toFixed(2)} s shorter than the selection.`,
     bounce: 'Plays forward, then backward. Never jumps, but motion reverses and it doubles the frames — so the picture is smaller for the same budget.',
   }[L.mode];
@@ -755,8 +756,8 @@ function showLoopPick(i) {
   const head = `${L.picks.length > 1 ? `Match ${i + 1} of ${L.picks.length}: ` : ''}${moved} to ${fmtTime(S.sel.end)} (${selLen().toFixed(2)} s)`;
   // Judge the seam against how much this footage normally changes from one frame to the next.
   if (c.seam < 2 || c.seam <= L.step * 1.5) out.textContent = `${head} — the frames match, this should loop cleanly as it is.`;
-  else if (c.seam <= L.step * 4) out.textContent = `${head} — a close match; a short crossfade will hide the seam.`;
-  else out.textContent = `${head} — the closest match, but this footage doesn't repeat. Use Crossfade or Bounce.`;
+  else if (c.seam <= L.step * 4) out.textContent = `${head} — a close match; a short Morph will hide the seam.`;
+  else out.textContent = `${head} — the closest match, but this footage doesn't repeat. Use Morph or Bounce.`;
   $('#loopNext').hidden = L.picks.length < 2;
 }
 $('#loopNext').onclick = () => { if (loopPicks && S.info) showLoopPick((loopPicks.i + 1) % loopPicks.picks.length); };
@@ -1895,7 +1896,7 @@ function renderResults() {
           <dt>Resolution</dt><dd>${r.width}×${r.height}</dd>
           <dt>Frame rate</dt><dd>${r.fps} fps</dd>
           <dt>Length</dt><dd>${r.dur.toFixed(1)} s (from ${fmtTime(r.start)}${r.speed !== 1 ? `, ${r.speed}× speed` : ''})</dd>
-          <dt>Loop</dt><dd>${r.loop === 'crossfade' ? `Crossfade ${r.fade.toFixed(2)} s` : r.loop === 'bounce' ? 'Bounce' : 'Straight cut'} · ${r.repeat ? 'repeats forever' : 'plays once'}</dd>
+          <dt>Loop</dt><dd>${r.loop === 'crossfade' ? `Crossfade ${r.fade.toFixed(2)} s` : r.loop === 'morph' ? `Morph ${r.fade.toFixed(2)} s` : r.loop === 'bounce' ? 'Bounce' : 'Straight cut'} · ${r.repeat ? 'repeats forever' : 'plays once'}</dd>
           ${r.overlay ? '<dt>Added</dt><dd>Captions / stickers</dd>' : ''}
           <dt>Compression</dt><dd>${esc(r.comp)} · ${esc(r.encoder)}</dd>
           ${adjusted}

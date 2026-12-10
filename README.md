@@ -50,7 +50,7 @@ Drop in a video or an existing GIF, pick a moment, set a size budget, and get th
 - Crop freely or to 1:1, 4:3, 16:9, 4:5 or 9:16.
 - Speed from 0.25× to 4×.
 - Loop forever or play once.
-- Seamless loops: **Crossfade** dissolves the end into the start, **Bounce** plays forward then backward.
+- Seamless loops: **Morph** reshapes the end of the clip into its start so things slide into place, **Crossfade** dissolves the end into the start, **Bounce** plays forward then backward.
 - **Find best loop point** moves the end to where the footage best matches the start, and lets you step through other good candidates.
 - **Preview loop** plays the loop as it will be cut before you spend time on the real encode.
 
@@ -108,6 +108,7 @@ Open one photo to edit it, or several to arrange them into a collage. You can al
 
 | Path | What it is |
 | --- | --- |
+| `morph.js` | The Morph loop: measures movement between the end and start and builds the in-between frames |
 | `server.js` | The server: uploads, analysis, loop finding, motion following and GIF encoding through ffmpeg and gifski |
 | `public/app.js` | GIFs tab |
 | `public/gifx.js` | Filters on video |

@@ -9,6 +9,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 const { pipeline } = require('stream/promises');
+const morph = require('./morph');
 
 const PORT = Number(process.env.PORT) || 4747;
 const PUBLIC = path.join(__dirname, 'public');
@@ -290,14 +291,17 @@ function applyTiming(o, body) {
   o.speed = parseSpeed(body.speed);
   o.clipDur = o.dur / o.speed;
   if (o.clipDur > 120) throw httpError(400, 'At this speed the GIF would run longer than two minutes. Shorten the selection or speed it up.');
-  o.loop = ['crossfade', 'bounce'].includes(body.loop) ? body.loop : 'none';
-  o.fade = o.loop === 'crossfade' ? clamp(Number(body.fade) || 0.5, 0.05, o.clipDur / 3) : 0;
+  o.loop = ['crossfade', 'morph', 'bounce'].includes(body.loop) ? body.loop : 'none';
+  o.fade = o.loop === 'crossfade' || o.loop === 'morph' ? clamp(Number(body.fade) || 0.5, 0.05, o.clipDur / 3) : 0;
   o.outDur = o.loop === 'bounce' ? Math.max(o.clipDur, 2 * o.clipDur - 2 / o.fps) : o.clipDur - o.fade;
 }
 
 // Wraps a per-frame filter chain in the chosen loop treatment. The graph has one unlabelled output.
 //  crossfade: the first `fade` seconds are dissolved over the last ones, so the final frame flows
 //             straight back into the first. Output is `fade` seconds shorter than the selection.
+//  morph:     the last `fade` seconds are replaced by pictures that reshape the end of the clip into
+//             its start (see morph.js), made beforehand by prepareMorph and read as one more input.
+//             They go in before the filters and captions, so those are not bent along with the footage.
 //  bounce:    forward, then backward (without repeating the two end frames).
 // Position of a caption/sticker along one axis as an ffmpeg expression (fraction of the frame).
 // A followed item is a chain of straight segments between evenly spaced points: each term adds one
@@ -365,7 +369,9 @@ function fxGraph(o, w, h) {
   return g;
 }
 const fxInputs = (o) => (o.fx ? [o.fx.clut, o.fx.screen, o.fx.top].filter(Boolean).flatMap((file) => ['-i', file]) : []);
-const extraInputs = (o) => (o.overlays || []).length + fxInputs(o).length / 2;
+const morphInputs = (o, w, h) => (o.morph
+  ? ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${w}x${h}`, '-framerate', String(o.fps), '-i', o.morph.file] : []);
+const extraInputs = (o) => (o.overlays || []).length + fxInputs(o).length / 2 + (o.morph ? 1 : 0);
 
 function parseFx(f) {
   if (!f || typeof f !== 'object') return null;
@@ -392,7 +398,9 @@ function parseFx(f) {
 // loop treatment, in RGB so their colours and edges stay exact. Each can have its own times on screen
 // and its own path across the frame.
 function loopGraph(chain, o, w, h) {
-  let src = `[0:v]${chain}${fxGraph(o, w, h)}`;
+  const m = o.morph;
+  let src = `[0:v]${chain}` + (m ? `,format=gbrp,trim=end_frame=${m.total - m.frames},setpts=PTS-STARTPTS[lb];` +
+    `[${extraInputs(o)}:v]format=gbrp,setsar=1[lx];[lb][lx]concat=n=2:v=1:a=0` : '') + fxGraph(o, w, h);
   (o.overlays || []).forEach((v, i) => {
     const at = `:x='W*(${posExpr(v, 'x')})-w/2':y='H*(${posExpr(v, 'y')})-h/2'`;
     // Frame times are not exact, so a stretch that runs to the end of the clip is left open-ended
@@ -460,7 +468,50 @@ function loopGraph(chain, o, w, h) {
     return `${src},split[a][b];[a]trim=start=${x},setpts=PTS-STARTPTS[m];[b]trim=end=${x},setpts=PTS-STARTPTS[h];` +
       `[m][h]xfade=transition=fade:duration=${x}:offset=${(o.clipDur - 2 * o.fade).toFixed(3)}`;
   }
+  if (m) return `${src},trim=start_frame=${m.frames},setpts=PTS-STARTPTS`;
   return src;
+}
+
+// Makes the in-between pictures for a morph loop at one output size and leaves them in a file for
+// loopGraph to read. `chain` is the same per-frame chain the encode will use, so the pictures match
+// it exactly. The whole selection is run through once and only its first and last frames are kept.
+// Measuring the movement is the slow part and does not depend on the size, so it is done once per job.
+async function prepareMorph(job, video, o, chain, w, h) {
+  await dropMorph(o);
+  if (o.loop !== 'morph') return;
+  if (job) job.message = 'Working out the morph';
+  const size = w * h * 3, want = Math.max(1, Math.round(o.fade * o.fps));
+  const head = [], ring = [];
+  let cur = Buffer.allocUnsafe(size), fill = 0, total = 0;
+  await run('ffmpeg', ['-v', 'error', '-ss', o.start.toFixed(3), '-t', o.dur.toFixed(3), '-i', video.path,
+    '-vf', `${chain},format=rgb24`, '-f', 'rawvideo', 'pipe:1'], {
+    job,
+    onStdout: (d) => {
+      for (let at = 0; at < d.length;) {
+        const n = Math.min(size - fill, d.length - at);
+        d.copy(cur, fill, at, at + n);
+        fill += n; at += n;
+        if (fill < size) break;
+        if (total < want) head.push(Buffer.from(cur));
+        ring.push(cur);
+        cur = ring.length > want ? ring.shift() : Buffer.allocUnsafe(size);
+        fill = 0; total++;
+      }
+    },
+  });
+  const frames = Math.min(want, Math.floor((total - 1) / 2));
+  if (frames < 1) return; // too short to morph: it is cut straight
+  const tail = ring.slice(-frames);
+  head.length = frames;
+  if (!o.morphFlows || o.morphFlows.fields.length !== frames) o.morphFlows = morph.measurePairs(tail, head, w, h);
+  if (job && job.cancelled) throw new Error('cancelled');
+  const file = path.join(WORK, `mf-${newId()}.raw`);
+  await fsp.writeFile(file, morph.morphFrames(tail, head, w, h, o.morphFlows));
+  o.morph = { file, frames, total };
+}
+async function dropMorph(o) {
+  if (o.morph) await rm(o.morph.file);
+  o.morph = null;
 }
 
 // Looks for the cut that loops best, for footage that naturally repeats. A loop is seamless when
@@ -704,18 +755,22 @@ async function withGraph(graph, fn) {
 const overlayInputs = (o) => (o.overlays || []).flatMap((v) => (v.dyn
   ? ['-loop', '1', '-framerate', String(o.fps), '-t', (o.clipDur + 1).toFixed(3), '-i', v.file] : ['-i', v.file]));
 
-// Quick low-res video of the loop exactly as it will be cut (crop, crossfade or bounce, frame rate),
+// Quick low-res video of the loop exactly as it will be cut (crop, crossfade, morph or bounce, frame rate),
 // played through three times so the seam can be judged before spending time on the real encode.
 async function makePreview(job, video, o) {
   const frame = frameOf(video, o.crop);
   const even = (n) => Math.max(2, Math.round(n / 2) * 2);
   const w = even(Math.min(frame.width, 480));
   const h = even(w * frame.height / frame.width);
-  const graph = loopGraph(`${frame.filter}setpts=PTS/${o.speed},fps=${o.fps},scale=${w}:${h}:flags=bicubic,setsar=1${tonemap(video.info)}`, o, w, h);
+  const chain = `${frame.filter}setpts=PTS/${o.speed},fps=${o.fps},scale=${w}:${h}:flags=bicubic,setsar=1${tonemap(video.info)}`;
+  await prepareMorph(job, video, o, chain, w, h);
+  const graph = loopGraph(chain, o, w, h);
   const repeats = o.outDur <= 20 ? 3 : 1;
   const name = `pv-${newId()}.mp4`;
+  job.message = '';
+  try {
   await withGraph(`${graph}${repeats > 1 ? `,loop=loop=${repeats - 1}:size=32767` : ''},format=yuv420p`, (fg) => run('ffmpeg',
-    ['-v', 'error', '-y', '-ss', o.start.toFixed(3), '-t', o.dur.toFixed(3), '-i', video.path, ...overlayInputs(o), ...fxInputs(o), ...fg,
+    ['-v', 'error', '-y', '-ss', o.start.toFixed(3), '-t', o.dur.toFixed(3), '-i', video.path, ...overlayInputs(o), ...fxInputs(o), ...morphInputs(o, w, h), ...fg,
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-an', '-movflags', '+faststart',
       '-progress', 'pipe:1', '-nostats', path.join(WORK, name)], {
       job,
@@ -724,6 +779,7 @@ async function makePreview(job, video, o) {
         if (m) job.progress = clamp(Number(m[1]) / 1e6 / (o.outDur * repeats), 0, 0.99);
       },
     }));
+  } finally { await dropMorph(o); }
   if (video.preview) await rm(path.join(WORK, video.preview));
   video.preview = name;
   return { url: `/preview/${name}`, outDur: o.outDur, repeats };
@@ -821,10 +877,15 @@ async function encodeOnce(job, video, o, comp, w, file) {
   const h = Math.max(2, Math.round(w * frame.height / frame.width));
   const gifski = o.encoder === 'gifski';
   const matrix = gifski && !info.hdr ? ':out_color_matrix=bt709' : ''; // the tone-map chain already ends in bt709
-  const graph = loopGraph(`${frame.filter}setpts=PTS/${o.speed},fps=${o.fps},scale=${w}:${h}:flags=lanczos${matrix},setsar=1` +
-    `${tonemap(info)}${comp.denoise ? ',' + DENOISE : ''}`, o, w, h) +
-    (gifski && (o.overlays.length || o.fx) ? ',scale=out_color_matrix=bt709,format=yuv444p' : ''); // back from RGB for gifski
-  const input = ['-ss', o.start.toFixed(3), '-t', o.dur.toFixed(3), '-i', video.path, ...overlayInputs(o), ...fxInputs(o)];
+  const chain = `${frame.filter}setpts=PTS/${o.speed},fps=${o.fps},scale=${w}:${h}:flags=lanczos${matrix},setsar=1` +
+    `${tonemap(info)}${comp.denoise ? ',' + DENOISE : ''}`;
+  const label = job.message;
+  await prepareMorph(job, video, o, chain, w, h);
+  job.message = label;
+  try {
+  const graph = loopGraph(chain, o, w, h) +
+    (gifski && (o.overlays.length || o.fx || o.morph) ? ',scale=out_color_matrix=bt709,format=yuv444p' : ''); // back from RGB for gifski
+  const input = ['-ss', o.start.toFixed(3), '-t', o.dur.toFixed(3), '-i', video.path, ...overlayInputs(o), ...fxInputs(o), ...morphInputs(o, w, h)];
   const progress = (t) => { job.progress = clamp(t / o.outDur, 0, 0.99); };
   if (gifski) {
     await withGraph(graph, (fg) => runGifski(job, ['-v', 'error', ...input, ...fg, '-progress', 'pipe:2', '-nostats'],
@@ -847,6 +908,7 @@ async function encodeOnce(job, video, o, comp, w, file) {
     await rm(pal);
   }
   return { size: (await fsp.stat(file)).size, height: h };
+  } finally { await dropMorph(o); }
 }
 
 async function encodeGif(job, video, o) {
