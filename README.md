@@ -1,15 +1,118 @@
 # ProjectGifMaker
 
-Local web app that turns a video clip into the best-looking GIF that fits a size budget.
+A local web app that turns a video clip into the best-looking GIF that fits a size budget, with a photo filter editor and a collage maker alongside it.
 
-## Run
+It runs entirely on your own computer. The server has no npm dependencies, and photos opened in the two photo tabs never leave the browser.
 
-Requires Node.js and ffmpeg on your PATH.
+## Getting started
+
+You need:
+
+- [Node.js](https://nodejs.org)
+- [ffmpeg](https://ffmpeg.org) and ffprobe on your PATH
+- Optionally [gifski](https://gif.ski) for the best-looking GIFs. A copy in `tools/` is used first, then one on your PATH. Without it the app uses ffmpeg's GIF encoder.
+
+Start it with:
 
 ```
 npm start
 ```
 
-Then open http://localhost:4747 (on Windows, `start.bat` does both).
+Then open http://localhost:4747. On Windows, `start.bat` starts the server and opens the page for you. Set the `PORT` environment variable to use a different port.
 
-gifski is optional: a copy in `tools/` is used if present, otherwise one on PATH, otherwise the app falls back to ffmpeg's encoder.
+## GIFs
+
+Drop in a video or an existing GIF, pick a moment, set a size budget, and get the best GIF that fits.
+
+### Size targeting
+
+- Set a target in MB (presets from 2 to 25, or type your own). Sizes count 1 MB as 1,000,000 bytes, so the file passes any site's upload limit.
+- The app encodes short samples of your selection at each frame rate and compression level, then predicts how large every combination will be.
+- It offers the combinations of resolution, frame rate and compression that fit, with recommended picks, and you can choose any of them yourself.
+- The final encode measures the real file and adjusts the width until the GIF lands just under the target.
+
+### Encoders
+
+- **gifski**: per-frame palettes with temporal dithering. Best quality, slower.
+- **ffmpeg**: one shared palette. Faster to analyse and encode.
+- Each has four compression levels: Pristine, High, Efficient and Compact.
+
+### Picking the moment
+
+- Thumbnail timeline with draggable start and end handles, zoom and pan.
+- Type exact start, end and length values. Selections can be up to 60 seconds.
+- Keyboard: Space to play, I / O to set start / end, arrow keys to step one frame (Shift for one second).
+- HDR video is tone-mapped to standard colour.
+- Videos the browser cannot play directly get a playable preview copy made for them.
+
+### Crop, speed and looping
+
+- Crop freely or to 1:1, 4:3, 16:9, 4:5 or 9:16.
+- Speed from 0.25× to 4×.
+- Loop forever or play once.
+- Seamless loops: **Crossfade** dissolves the end into the start, **Bounce** plays forward then backward.
+- **Find best loop point** moves the end to where the footage best matches the start, and lets you step through other good candidates.
+- **Preview loop** plays the loop as it will be cut before you spend time on the real encode.
+
+### Captions and stickers
+
+- Add captions, emoji stickers or your own image on top of the video.
+- Captions: six fonts, outline / box / plain styles, preset colours or any colour.
+- Move, resize, rotate, stretch, flip, and distort each corner for skew and perspective.
+- Mask part of an item from any side.
+- Choose when each item appears and disappears, with optional fade in and fade out.
+- Keyframes animate size, angle and position over time.
+- **Follow motion** makes an item ride on something moving in the video. You can pin the target on several frames and hide the item where the target is lost.
+
+### Filters
+
+The looks, effects and adjustments from the Photo filters tab also work on video, with a live preview and a hold-to-compare button.
+
+## Photo filters
+
+Drop one photo or a whole batch, pick a look, and save them all at once.
+
+- **15 looks**: Vivid, Golden Hour, Faded Film, Matte, Blockbuster, Rosé, Cool Mist, Polar, Lush, Dusk, Lo-Fi, Sunbleached, Heirloom, Noir and Silver, each with a strength slider.
+- **Effects**: vignette, film grain, light leak, dreamy glow, glitch, VHS, sparkles, hearts, date stamp and instant-photo frame.
+- **Face lenses**: puppy, kitty, bunny, flower crown, crown, sunglasses, heart eyes, blush and moustache. Faces are found on your computer with a bundled MediaPipe model.
+- **Adjust**: brightness, contrast, saturation and warmth.
+- **Natural fix**: makes AI-generated pictures read as real photographs, with Amount and Amateur sliders.
+- Apply the same look to every photo in a batch, or set each one separately.
+- Hold to compare with the original.
+- Save as JPEG or PNG at the photo's full size.
+
+## Collage & crop
+
+Open one photo to edit it, or several to arrange them into a collage. You can also drop photos anywhere on the page or paste them.
+
+### Edit photo
+
+- Crop freely, to the original shape, or to 1:1, 4:3, 3:2, 16:9, 4:5, 2:3 or 9:16.
+- Rotate in quarter turns, flip either way, and straighten a crooked horizon by up to 30°.
+
+### Collage
+
+- Canvas shapes: 1:1, 4:5, 9:16, 4:3, 3:2 and 16:9.
+- **Grid** mode with a choice of layouts. Drag the gaps between photos to resize the frames.
+- **Freeform** mode to move, resize, turn and overlap photos, with Scatter and Line up as grid.
+- Spacing, rounded corners and background colour.
+- Zoom each photo within its frame, shuffle the photos, or jump into cropping one.
+- Add text, emoji stickers or your own image.
+
+### Saving
+
+- JPEG or PNG, at full size or 1080, 2048 or 4096 px on the longest side depending on mode.
+- **Open in Photo filters** carries the result straight to the Photo filters tab.
+
+## Project layout
+
+| Path | What it is |
+| --- | --- |
+| `server.js` | The server: uploads, analysis, loop finding, motion following and GIF encoding through ffmpeg and gifski |
+| `public/app.js` | GIFs tab |
+| `public/gifx.js` | Filters on video |
+| `public/filters.js` | Photo filters tab |
+| `public/collage.js` | Collage & crop tab |
+| `public/vendor/mediapipe/` | Face detection used by the face lenses |
+| `tools/` | Optional local copy of gifski |
+| `data/` | Uploads, working files and finished GIFs. Created on start and not tracked by git |
