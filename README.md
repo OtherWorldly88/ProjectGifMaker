@@ -59,7 +59,7 @@ Drop in a video or an existing GIF, pick a moment, set a size budget, and get th
 - Add captions, emoji stickers or your own image on top of the video.
 - Captions: six fonts, outline / box / plain styles, preset colours or any colour.
 - Move, resize, rotate, stretch, flip, and distort each corner for skew and perspective.
-- Mask part of an item from any side.
+- Mask part of an item from any side. Between keyframes the mask slides, or fades with "Fade mask" on.
 - Choose when each item appears and disappears, with optional fade in and fade out.
 - Keyframes animate size, angle and position over time.
 - **Follow motion** makes an item ride on something moving in the video. You can pin the target on several frames and hide the item where the target is lost.

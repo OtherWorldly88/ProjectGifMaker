@@ -974,7 +974,7 @@ async function save(toFilters) {
       window.setTab('photos');
     } else {
       download(blob, name);
-      $('#ceSaveMsg').textContent = `Saved ${name} — ${w} × ${h} px, ${(blob.size / 1e6).toFixed(blob.size < 1e6 ? 2 : 1)} MB.`;
+      $('#ceSaveMsg').textContent = `Saved ${name} — ${w} × ${h} px, ${(blob.size / 1048576).toFixed(blob.size < 1048576 ? 2 : 1)} MB.`;
     }
   } catch (e) {
     $('#ceSaveMsg').textContent = 'Could not save: ' + e.message;

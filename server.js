@@ -425,7 +425,37 @@ function loopGraph(chain, o, w, h) {
     // An animated mask hides strips along the item's sides. The picture's transparency layer is
     // pulled out, black blocks are slid over the parts to hide, and it is put back.
     let head = `[${i + 1}:v]format=rgba`;
-    if (v.mask) {
+    if (v.mask && v.mask.fade) {
+      // A fading mask does not slide: between two keyframes the part that differs fades in or out.
+      // The mask is built as its own picture (white where the item shows): the first keyframe's,
+      // with each later one faded in over it across the time since the keyframe before, and the
+      // item's transparency layer is multiplied by it.
+      const { pw, ph, box, keys } = v.mask;
+      const rect = (k) => { // the part left showing, in the picture's pixels; a side that is not masked is left open
+        const x0 = k[1] > 0.0005 ? Math.round(pw * (box[0] + box[2] * k[1])) : 0, x1 = k[3] > 0.0005 ? Math.round(pw * (box[0] + box[2] * (1 - k[3]))) : pw;
+        const y0 = k[2] > 0.0005 ? Math.round(ph * (box[1] + box[3] * k[2])) : 0, y1 = k[4] > 0.0005 ? Math.round(ph * (box[1] + box[3] * (1 - k[4]))) : ph;
+        return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
+      };
+      const pic = (r) => `color=c=black:s=${pw}x${ph}:r=${o.fps}:d=${(o.clipDur + 1).toFixed(3)}` +
+        (r[2] && r[3] ? `,drawbox=x=${r[0]}:y=${r[1]}:w=${r[2]}:h=${r[3]}:color=white:t=fill` : '');
+      let first = 0; // the last keyframe at or before the start of the clip is where it begins
+      keys.forEach((k, n) => { if (k[0] <= 0) first = n; });
+      let last = rect(keys[first]), n = 0;
+      head += `,split[mc${i}][ma${i}];[ma${i}]alphaextract,format=gbrp[mp${i}];${pic(last)},format=gbrp[mf${i}_0]`;
+      for (let k = first + 1; k < keys.length && keys[k - 1][0] < o.clipDur; k++) {
+        const r = rect(keys[k]), t0 = keys[k - 1][0], t1 = keys[k][0];
+        if (String(r) === String(last)) continue;
+        last = r;
+        if (t0 < 0) { // the clip starts part-way through this fade, so it starts part-way faded
+          head += `;${pic(r)},format=rgba,colorchannelmixer=aa=${(-t0 / (t1 - t0)).toFixed(4)}[mh${i}];[mf${i}_${n}][mh${i}]overlay=format=gbrp[mf${i}_${n + 1}]`;
+          n++;
+        }
+        head += `;${pic(r)},format=yuva444p,fade=t=in:st=${Math.max(0, t0).toFixed(4)}:d=${Math.max(1e-3, t1 - Math.max(0, t0)).toFixed(4)}:alpha=1[ml${i}_${n}]` +
+          `;[mf${i}_${n}][ml${i}_${n}]overlay=format=gbrp[mf${i}_${n + 1}]`;
+        n++;
+      }
+      head += `;[mp${i}][mf${i}_${n}]blend=all_mode=multiply,extractplanes=g[mg${i}];[mc${i}][mg${i}]alphamerge`;
+    } else if (v.mask) {
       const { pw, ph, box, keys } = v.mask;
       const [bx, by, bw, bh] = box.map((n) => n.toFixed(5));
       const sides = [ // [which value, where the block's left edge goes, where its top edge goes]
@@ -1049,7 +1079,7 @@ function parseOverlays(list) {
       if (v.mask) {
         const mk = v.mask;
         if (!Array.isArray(mk.keys) || !mk.keys.length || mk.keys.length > 80 || !Array.isArray(mk.box) || mk.box.length !== 4) throw httpError(400, 'Bad caption/sticker mask');
-        o.mask = { pw: Math.round(num(mk.pw, 2, 8192)), ph: Math.round(num(mk.ph, 2, 8192)), box: mk.box.map((n) => num(n, 0, 1)),
+        o.mask = { fade: !!mk.fade, pw: Math.round(num(mk.pw, 2, 8192)), ph: Math.round(num(mk.ph, 2, 8192)), box: mk.box.map((n) => num(n, 0, 1)),
           keys: mk.keys.map((k) => [num(k[0], -1e4, 1e4), num(k[1], 0, 1), num(k[2], 0, 1), num(k[3], 0, 1), num(k[4], 0, 1)]).sort((p, q) => p[0] - q[0]) };
       }
     }
