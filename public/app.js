@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = (s) => document.querySelector(s);
-const MB = 1e6;
+const MB = 1024 * 1024; // as Windows counts it, so sizes match File Explorer
 const MIN_LEN = 0.3;
 const MAX_LEN = 60;
 
@@ -40,7 +40,7 @@ function outLenFor(len, fps) {
   if (S.loop.mode === 'crossfade' || S.loop.mode === 'morph') return len - Math.min(S.loop.fade, len / 3);
   return len;
 }
-const targetBytes = () => clamp(Number($('#target').value) || 4, 0.2, 500) * MB;
+const targetBytes = () => clamp(Number($('#target').value) || 4.5, 0.2, 500) * MB;
 
 function fmtTime(t) {
   t = Math.max(0, t);
@@ -992,6 +992,24 @@ const rotAt = (it, t) => keyVal(it, t, 'rot');
 const MASK = ['cl', 'ct', 'cr', 'cb'];
 const maskAt = (it, t) => Object.fromEntries(MASK.map((p) => [p, keyVal(it, t, p)]));
 const masked = (m) => MASK.some((p) => m[p] > 0);
+// With "Fade mask" on, the mask does not slide between two keyframes: the part that differs fades
+// in or out. Gives the two keyframes around t and how far along it is, or null when nothing fades.
+function maskFade(it, t) {
+  if (!it.mfade) return null;
+  const ks = it.keys;
+  for (let i = 1; i < ks.length; i++) {
+    const a = ks[i - 1], b = ks[i];
+    if (t > a.t && t < b.t) return MASK.every((p) => (a[p] || 0) === (b[p] || 0)) ? null : { a, b, u: (t - a.t) / (b.t - a.t) };
+  }
+  return null;
+}
+// The part of an item a mask leaves showing, as [x, y, w, h] around its centre; a side that is not masked is left open.
+function maskRect(b, m) {
+  const far = 1e5;
+  const x0 = m.cl > 0 ? -b.w / 2 + m.cl * b.w : -far, x1 = m.cr > 0 ? b.w / 2 - m.cr * b.w : far;
+  const y0 = m.ct > 0 ? -b.h / 2 + m.ct * b.h : -far, y1 = m.cb > 0 ? b.h / 2 - m.cb * b.h : far;
+  return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
+}
 // The keyframe on this frame; made from how the item looks right now if there is none yet.
 function keyAt(it, t) {
   let k = it.keys.find((q) => Math.abs(q.t - t) < 0.02);
@@ -1194,12 +1212,9 @@ function contentBox(it, size) {
 // Paints one item centred on the origin; `ctx` is already moved, rotated and scaled to source pixels.
 function drawBody(ctx, it, b) {
   const m = b.mask;
-  if (m && masked(m)) { // only the unmasked part is drawn; a side that is not masked is left open
-    const far = 1e5;
-    const x0 = m.cl > 0 ? -b.w / 2 + m.cl * b.w : -far, x1 = m.cr > 0 ? b.w / 2 - m.cr * b.w : far;
-    const y0 = m.ct > 0 ? -b.h / 2 + m.ct * b.h : -far, y1 = m.cb > 0 ? b.h / 2 - m.cb * b.h : far;
+  if (m && masked(m)) { // only the unmasked part is drawn
     ctx.beginPath();
-    ctx.rect(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    ctx.rect(...maskRect(b, m));
     ctx.clip();
   }
   if (bent(it)) {
@@ -1208,6 +1223,37 @@ function drawBody(ctx, it, b) {
     return ctx.drawImage(w.canvas, w.x, w.y, w.w, w.h);
   }
   drawFlat(ctx, it, b);
+}
+// An item part-way through a mask fade: the whole item is painted on a spare canvas, then kept
+// only as strongly as the two masks, weighted by how far along the fade is, let it show.
+const fadeCv = [document.createElement('canvas'), document.createElement('canvas')];
+function drawFading(ctx, it, b, mx) {
+  const [body, wt] = fadeCv.map((cv) => {
+    if (cv.width !== ctx.canvas.width || cv.height !== ctx.canvas.height) { cv.width = ctx.canvas.width; cv.height = ctx.canvas.height; }
+    const c = cv.getContext('2d');
+    c.globalCompositeOperation = 'source-over';
+    c.globalAlpha = 1;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, cv.width, cv.height);
+    c.setTransform(ctx.getTransform());
+    return c;
+  });
+  body.save();
+  drawBody(body, it, b);
+  body.restore();
+  wt.globalCompositeOperation = 'lighter'; // the two weights add up
+  wt.fillStyle = '#fff';
+  for (const [m, a] of [[mx.a, 1 - mx.u], [mx.b, mx.u]]) {
+    wt.globalAlpha = a;
+    wt.fillRect(...(masked(m) ? maskRect(b, m) : [-1e5, -1e5, 2e5, 2e5]));
+  }
+  body.setTransform(1, 0, 0, 1, 0, 0);
+  body.globalCompositeOperation = 'destination-in';
+  body.drawImage(wt.canvas, 0, 0);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(body.canvas, 0, 0);
+  ctx.restore();
 }
 function drawFlat(ctx, it, b) {
   ctx.save();
@@ -1293,7 +1339,9 @@ function paintOverlay() {
       drawBody(ctx, it, box);
       ctx.restore();
     }
-    drawBody(ctx, it, { ...box, mask: maskAt(it, t) });
+    const mx = maskFade(it, t);
+    if (mx) drawFading(ctx, it, box, mx);
+    else drawBody(ctx, it, { ...box, mask: maskAt(it, t) });
     ctx.restore();
   }
   const it = selItem();
@@ -1334,6 +1382,8 @@ function renderOverlay() {
     $('#ovMask').classList.toggle('on', !!S.masking);
     $('#ovMask').textContent = S.masking ? 'Done masking' : 'Mask';
     $('#ovMaskClear').hidden = !masked(it) && !it.keys.some(masked);
+    $('#ovMaskFade').hidden = !S.masking && $('#ovMaskClear').hidden;
+    $('#ovMaskFade').classList.toggle('on', !!it.mfade);
     $('#ovFlipH').classList.toggle('on', it.flipX);
     $('#ovFlipV').classList.toggle('on', it.flipY);
     const text = it.type === 'text';
@@ -1577,6 +1627,7 @@ $('#ovMask').onclick = () => {
 $('#ovMaskClear').onclick = () => editItem((it) => {
   for (const p of MASK) { it[p] = 0; for (const k of it.keys) k[p] = 0; }
 });
+$('#ovMaskFade').onclick = () => editItem((it) => { it.mfade = !it.mfade; });
 $('#ovDistort').onclick = () => {
   S.distort = !S.distort;
   S.masking = false;
@@ -1800,7 +1851,7 @@ async function buildOverlays() {
       sp = await spriteOf(it, kk, top, null, wipes ? null : maskAt(it, start));
       if (wipes) {
         const bx = itemBox(it, top);
-        o.mask = { pw: sp.pw, ph: sp.ph, box: [(sp.w - bx.w) / 2 / sp.w, (sp.h - bx.h) / 2 / sp.h, bx.w / sp.w, bx.h / sp.h],
+        o.mask = { fade: !!it.mfade, pw: sp.pw, ph: sp.ph, box: [(sp.w - bx.w) / 2 / sp.w, (sp.h - bx.h) / 2 / sp.h, bx.w / sp.w, bx.h / sp.h],
           keys: ks.map((k) => [tc(k.t), k.cl || 0, k.ct || 0, k.cr || 0, k.cb || 0]) };
       }
       Object.assign(o, { dyn: true, fadeIn: it.fadeIn, fadeOut: it.fadeOut,

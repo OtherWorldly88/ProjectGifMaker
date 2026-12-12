@@ -121,6 +121,7 @@
           <button id="ovFlipV" class="ghost" title="Mirror top to bottom">Flip ↕</button>
           <button id="ovDistort" class="ghost" title="Drag each corner on its own for skew and perspective">Distort</button>
           <button id="ovMask" class="ghost" title="Locks the item and lets you hide part of it from any side; keyframes make the hidden part change over time">Mask</button>
+          <button id="ovMaskFade" class="ghost" hidden title="Between keyframes, the part of the mask that changes fades in or out instead of sliding across">Fade mask</button>
           <button id="ovMaskClear" class="ghost" hidden>Clear mask</button>
           <button id="ovShapeReset" class="ghost" hidden title="Undo stretching and flipping">Reset shape</button>
           <button id="ovDup" class="ghost">Duplicate</button>
@@ -190,9 +191,9 @@
       <div class="panel">
         <div class="panel-head">Target size</div>
         <div class="target">
-          <input id="target" type="number" min="0.2" step="0.5" value="4"> <span>MB</span>
+          <input id="target" type="number" min="0.2" step="0.5" value="4.5"> <span>MB</span>
           <div class="chips" id="targetChips">
-            <button data-mb="2">2</button><button data-mb="4">4</button><button data-mb="8">8</button><button data-mb="10">10</button><button data-mb="15">15</button><button data-mb="25">25</button>
+            <button data-mb="2">2</button><button data-mb="4">4</button><button data-mb="4.5">4.5</button><button data-mb="8">8</button><button data-mb="10">10</button><button data-mb="15">15</button><button data-mb="25">25</button>
           </div>
         </div>
         <p class="hint">Counted as 1 MB = 1,000,000 bytes, so the file passes any site's limit.</p>

@@ -1241,7 +1241,7 @@ async function save(all) {
       await new Promise((r) => setTimeout(r, 30)); // let the message show before the heavy work
       const blob = await exportBlob(list[0]);
       download(blob, outName(list[0]));
-      msg.textContent = `Saved ${outName(list[0])} (${(blob.size / 1e6).toFixed(1)} MB).`;
+      msg.textContent = `Saved ${outName(list[0])} (${(blob.size / 1048576).toFixed(1)} MB).`;
     } else {
       const zip = zipWriter(), used = new Set(), skipped = [];
       for (let i = 0; i < list.length; i++) {
@@ -1256,7 +1256,7 @@ async function save(all) {
       if (skipped.length === list.length) throw new Error('none of the photos could be processed');
       const blob = zip.finish();
       download(blob, `filtered-photos-${list.length - skipped.length}.zip`);
-      msg.textContent = `Saved ${list.length - skipped.length} photos in one ZIP (${(blob.size / 1e6).toFixed(1)} MB).` +
+      msg.textContent = `Saved ${list.length - skipped.length} photos in one ZIP (${(blob.size / 1048576).toFixed(1)} MB).` +
         (skipped.length ? ` Skipped: ${skipped.join(', ')}.` : '');
     }
   } catch (e) {
