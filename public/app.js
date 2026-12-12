@@ -40,7 +40,7 @@ function outLenFor(len, fps) {
   if (S.loop.mode === 'crossfade' || S.loop.mode === 'morph') return len - Math.min(S.loop.fade, len / 3);
   return len;
 }
-const targetBytes = () => clamp(Number($('#target').value) || 4.5, 0.2, 500) * MB;
+const targetBytes = () => clamp(Number($('#target').value) || 4, 0.2, 500) * MB;
 
 function fmtTime(t) {
   t = Math.max(0, t);
