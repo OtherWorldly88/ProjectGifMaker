@@ -279,112 +279,12 @@ function drawSlot(ctx, src, slot, cell, W, H) {
 
 // ---------- text and stickers on the collage ----------
 
-// FONTS, EMOJI_FONT and STICKERS are the GIF tab's own (app.js), so both tabs offer the same choices.
-// An item sits at a fraction of the collage's width and height and is sized against its shorter side,
-// so it lands in the same place whatever size the collage is saved at.
+// Drawn, picked up and dragged by the routines in stickers.js, which the Photo filters tab uses too.
+// Freeform photos borrow the same frame and handles.
 const TEXT_COLORS = ['#ffffff', '#111111', '#ffe14d', '#c6f24e', '#ff4d4d', '#4dd2ff', '#ff7ad9'];
-const HANDLE = 13, ROT_ARM = 46; // in preview pixels
-const mctx = makeCanvas(1, 1).getContext('2d');
+const { drawItem, itemBoxAt, drawFrame, boxHit, turnTo } = Stickers;
 const selItem = () => S.col.items.find((it) => it.id === S.col.sel) || null;
-const fontOf = (it, px) => (it.type === 'emoji' ? `${px}px ${EMOJI_FONT}` : (FONTS[it.font] || FONTS.impact)(px));
-const isDark = (hex) => {
-  const n = parseInt(hex.slice(1), 16);
-  return ((n >> 16) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114) < 110;
-};
-
-function itemBox(it, W, H) {
-  const px = it.size * Math.min(W, H);
-  if (it.type === 'image') return { w: px * it.aspect, h: px, px };
-  mctx.font = fontOf(it, px);
-  const lines = it.type === 'emoji' ? [it.text] : (it.text || ' ').split('\n');
-  const tw = Math.max(px * 0.3, ...lines.map((l) => mctx.measureText(l).width));
-  const lh = px * 1.18, pad = it.type === 'emoji' ? 0 : px * (it.style === 'box' ? 0.32 : 0.12);
-  return { w: tw + pad * 2, h: lines.length * lh + pad * (it.style === 'box' ? 1.2 : 2), px, lines, lh };
-}
-
-function drawItem(ctx, it, W, H) {
-  const b = itemBox(it, W, H);
-  ctx.save();
-  ctx.translate(it.x * W, it.y * H);
-  ctx.rotate(it.rot);
-  ctx.imageSmoothingQuality = 'high';
-  if (it.type === 'image') ctx.drawImage(it.img, -b.w / 2, -b.h / 2, b.w, b.h);
-  else {
-    const contrast = isDark(it.color || '#ffffff') ? '#ffffff' : '#000000';
-    ctx.font = fontOf(it, b.px);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    if (it.type === 'text' && it.style === 'box') {
-      ctx.fillStyle = contrast === '#000000' ? '#000000d0' : '#ffffffe0';
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(-b.w / 2, -b.h / 2, b.w, b.h, b.px * 0.2); else ctx.rect(-b.w / 2, -b.h / 2, b.w, b.h);
-      ctx.fill();
-    }
-    b.lines.forEach((line, i) => {
-      const y = (i - (b.lines.length - 1) / 2) * b.lh + b.px * 0.04;
-      if (it.type === 'text' && it.style === 'outline') {
-        ctx.lineJoin = 'round';
-        ctx.lineWidth = b.px * 0.16;
-        ctx.strokeStyle = contrast;
-        ctx.strokeText(line, 0, y);
-      }
-      ctx.fillStyle = it.color || '#ffffff';
-      ctx.fillText(line, 0, y);
-    });
-  }
-  ctx.restore();
-}
-
-// A box on the preview is a centre, a size and a turn. Text, stickers and freeform photos all get the same
-// frame and handles. The turn handle stands above the box, or below it when above would be off the edge.
-const itemBoxAt = (it, W, H) => ({ ...itemBox(it, W, H), cx: it.x * W, cy: it.y * H, rot: it.rot });
-function rotSide(b, W, H) {
-  const d = b.h / 2 + ROT_ARM, x = b.cx + Math.sin(b.rot) * d, y = b.cy - Math.cos(b.rot) * d;
-  return x < HANDLE || y < HANDLE || x > W - HANDLE || y > H - HANDLE ? 1 : -1;
-}
-function drawFrame(ctx, b, W, H) {
-  ctx.save();
-  ctx.translate(b.cx, b.cy);
-  ctx.rotate(b.rot);
-  ctx.lineWidth = 3;
-  for (const [color, dash] of [['#000000a0', []], [ACCENT, [10, 8]]]) {
-    ctx.strokeStyle = color; ctx.setLineDash(dash);
-    ctx.strokeRect(-b.w / 2, -b.h / 2, b.w, b.h);
-  }
-  ctx.setLineDash([]);
-  const side = rotSide(b, W, H);
-  ctx.beginPath(); ctx.moveTo(0, side * b.h / 2); ctx.lineTo(0, side * (b.h / 2 + ROT_ARM)); ctx.stroke();
-  ctx.fillStyle = ACCENT; ctx.strokeStyle = '#141a00';
-  ctx.beginPath(); ctx.arc(0, side * (b.h / 2 + ROT_ARM), HANDLE, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  ctx.beginPath(); ctx.rect(b.w / 2 - HANDLE, b.h / 2 - HANDLE, HANDLE * 2, HANDLE * 2); ctx.fill(); ctx.stroke();
-  ctx.restore();
-}
-// Which part of a box a point touches: a handle (when they are showing), the body, or nothing.
-function boxHit(b, x, y, W, H, handles) {
-  const dx = x - b.cx, dy = y - b.cy, c = Math.cos(-b.rot), s = Math.sin(-b.rot), lx = dx * c - dy * s, ly = dx * s + dy * c;
-  if (handles) {
-    const reach = HANDLE * 1.8, side = rotSide(b, W, H);
-    if (Math.hypot(lx, ly - side * (b.h / 2 + ROT_ARM)) <= reach) return { part: 'rot', side };
-    if (Math.hypot(lx - b.w / 2, ly - b.h / 2) <= reach) return { part: 'size' };
-  }
-  return Math.abs(lx) <= b.w / 2 && Math.abs(ly) <= b.h / 2 ? { part: 'move' } : null;
-}
-// The angle that points a box's turn handle at (x, y), settling on upright and quarter turns.
-function turnTo(cx, cy, x, y, side) {
-  const a = Math.atan2(y - cy, x - cx) - side * Math.PI / 2, q = Math.round(a / (Math.PI / 2)) * Math.PI / 2;
-  return Math.abs(a - q) < 0.06 ? q : a;
-}
-
-// What lies under a point of the preview: the selected one's handles first, then whichever is on top.
-function itemAt(x, y, W, H) {
-  const sel = selItem(), a = S.col.items;
-  if (sel) {
-    const h = boxHit(itemBoxAt(sel, W, H), x, y, W, H, true);
-    if (h && h.part !== 'move') return { it: sel, ...h };
-  }
-  for (let i = a.length - 1; i >= 0; i--) if (boxHit(itemBoxAt(a[i], W, H), x, y, W, H, false)) return { it: a[i], part: 'move' };
-  return null;
-}
+const itemAt = (x, y, W, H) => Stickers.itemAt(S.col.items, selItem(), x, y, W, H);
 function slotAt(x, y, W, H) {
   const a = S.col.slots, p = cur(), sel = !selItem() && p && a.find((s) => s.id === p.id);
   if (sel) {
@@ -667,7 +567,7 @@ $('#ceShuffle').onclick = () => {
 
 $('#ceColors').innerHTML = TEXT_COLORS.map((c) => `<button data-color="${c}" style="background:${c}" title="${c}"></button>`).join('')
   + '<input type="color" id="ceColor" title="Any colour">';
-$('#ceStickerPick').innerHTML = STICKERS.map((s) => `<button data-s="${s}">${s}</button>`).join('');
+$('#ceStickerPick').innerHTML = Stickers.pickerHtml();
 const editItem = (fn) => { const it = selItem(); if (it) { fn(it); changed(); } };
 $('#ceAddText').onclick = () => {
   addItem({ type: 'text', text: 'Your text', font: 'impact', color: '#ffffff', style: 'outline', size: 0.1, y: 0.86 });
@@ -678,20 +578,12 @@ $('#ceAddSticker').onclick = () => {
   $('#ceStickerPick').hidden = !$('#ceStickerPick').hidden;
   $('#ceAddSticker').classList.toggle('on', !$('#ceStickerPick').hidden);
 };
-$('#ceStickerPick').addEventListener('click', (e) => { if (e.target.dataset.s) addItem({ type: 'emoji', text: e.target.dataset.s, size: 0.18 }); });
+$('#ceStickerPick').addEventListener('click', (e) => Stickers.onPick(e, 0.18, addItem));
 $('#ceStickerFile').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  let bmp;
-  try { bmp = await createImageBitmap(file); } catch { $('#ceMsg').textContent = `Could not open ${file.name} — this browser can't read that format.`; return; }
-  const k = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
-  const img = makeCanvas(Math.max(1, Math.round(bmp.width * k)), Math.max(1, Math.round(bmp.height * k)));
-  const ix = img.getContext('2d');
-  ix.imageSmoothingQuality = 'high';
-  ix.drawImage(bmp, 0, 0, img.width, img.height);
-  bmp.close();
-  addItem({ type: 'image', img, aspect: img.width / img.height, size: 0.3 });
+  try { addItem(await Stickers.fromFile(file)); } catch { $('#ceMsg').textContent = `Could not open ${file.name} — this browser can't read that format.`; }
 });
 $('#ceText').addEventListener('input', (e) => editItem((it) => { it.text = e.target.value; }));
 $('#ceFont').addEventListener('change', (e) => editItem((it) => { it.font = e.target.value; }));
@@ -818,16 +710,6 @@ collage.addEventListener('pointerdown', (e) => {
   renderStrip();
   drawCollage();
 });
-function dragItem(at) {
-  const { it, part, start } = itemDrag, W = collage.width, H = collage.height, cx = start.x * W, cy = start.y * H;
-  if (part === 'move') {
-    it.x = clamp(start.x + (at.x - itemDrag.x) / W, 0, 1);
-    it.y = clamp(start.y + (at.y - itemDrag.y) / H, 0, 1);
-  } else if (part === 'size') {
-    const far = Math.hypot(itemDrag.x - cx, itemDrag.y - cy) || 1;
-    it.size = clamp(start.size * Math.hypot(at.x - cx, at.y - cy) / far, 0.02, 1.5);
-  } else it.rot = turnTo(cx, cy, at.x, at.y, itemDrag.side);
-}
 function dragFree(at) {
   const { slot, part, start } = freeDrag, f = slot.f, W = collage.width, H = collage.height, cx = start.x * W, cy = start.y * H;
   const c = Math.cos(-start.rot), s = Math.sin(-start.rot);
@@ -862,7 +744,7 @@ function hoverCursor(at) {
   return dv ? (dv.alongY ? 'row-resize' : 'col-resize') : '';
 }
 collage.addEventListener('pointermove', (e) => {
-  if (itemDrag) { dragItem(cellAt(e)); slider('#ceItemSize', clamp(Math.round(itemDrag.it.size * 100), 2, 60)); return drawCollage(); }
+  if (itemDrag) { Stickers.dragTo(itemDrag, cellAt(e), collage.width, collage.height); slider('#ceItemSize', clamp(Math.round(itemDrag.it.size * 100), 2, 60)); return drawCollage(); }
   if (freeDrag) { dragFree(cellAt(e)); return drawCollage(); }
   if (divDrag) { dragDivider(cellAt(e)); return drawCollage(); }
   if (!pan) { collage.style.cursor = hoverCursor(cellAt(e)); return; }

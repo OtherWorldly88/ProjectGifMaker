@@ -866,8 +866,10 @@ function render(src, sw, sh, st, meta, maxSide = Infinity) {
 
 // ---------- state ----------
 
-const P = { photos: [], cur: -1, shared: defaults(), linked: true, format: 'jpeg', busy: false, comparing: false, nextId: 1 };
+const P = { photos: [], cur: -1, shared: defaults(), linked: true, format: 'jpeg', busy: false, comparing: false, nextId: 1, sel: null, nextItem: 1 };
 const curPhoto = () => P.photos[P.cur] || null;
+// Stickers belong to the photo they were put on (`p.items`), whatever look is shared across the batch.
+const selItem = () => (curPhoto() ? curPhoto().items.find((it) => it.id === P.sel) : null) || null;
 const settingsFor = (p) => (P.linked || !p.own ? P.shared : p.own);
 // `stats` (the measurements behind the natural fix) are worked out the first time they are needed.
 const statsFor = (p) => p.stats || (p.stats = analyse(p.prev));
@@ -932,7 +934,7 @@ async function addFiles(list) {
     const tx = thumb.getContext('2d');
     tx.imageSmoothingQuality = 'high';
     tx.drawImage(prev, (pw - side) / 2, (ph - side) / 2, side, side, 0, 0, THUMB, THUMB);
-    P.photos.push({ id: P.nextId++, file, name: file.name, w: bmp.width, h: bmp.height, prev, thumb,
+    P.photos.push({ id: P.nextId++, file, name: file.name, w: bmp.width, h: bmp.height, prev, thumb, items: [],
       date: file.lastModified || Date.now(), own: P.linked ? null : clone(settingsFor(curPhoto() || {})) });
     bmp.close();
     if (P.cur < 0) { P.cur = 0; renderAll(); } // show the first one straight away
@@ -953,20 +955,32 @@ function removePhoto(i) {
 
 // ---------- rendering the tab ----------
 
-function drawPreview() {
+// `keep` redraws the stickers over the filtered picture already worked out, so dragging one stays quick.
+let shown = null;
+const screenUnit = (cv) => cv.width / (cv.clientWidth || cv.width); // picture pixels per screen pixel
+function drawPreview(keep) {
   const p = curPhoto();
   if (!p) return;
-  const r = render(p.prev, p.prev.width, p.prev.height, P.comparing ? IDENTITY : settingsFor(p), metaFor(p));
-  const cv = $('#pfCanvas');
+  const r = P.comparing ? render(p.prev, p.prev.width, p.prev.height, IDENTITY, metaFor(p))
+    : keep === true && shown ? shown : (shown = render(p.prev, p.prev.width, p.prev.height, settingsFor(p), metaFor(p)));
+  const cv = $('#pfCanvas'), ctx = cv.getContext('2d');
   cv.width = r.width; cv.height = r.height;
-  cv.getContext('2d').drawImage(r, 0, 0);
+  ctx.drawImage(r, 0, 0);
   $('#pfBadge').hidden = !P.comparing;
+  if (P.comparing) return;
+  for (const it of p.items) Stickers.drawItem(ctx, it, cv.width, cv.height);
+  if (selItem()) Stickers.drawFrame(ctx, Stickers.itemBoxAt(selItem(), cv.width, cv.height), cv.width, cv.height, screenUnit(cv));
 }
 
-function paintThumb(cv, p, st) {
-  const r = render(p.thumb, THUMB, THUMB, st, thumbMeta(p));
+// `items` adds the photo's stickers; the thumbnail shows the middle square of the photo, so they are placed to match.
+function paintThumb(cv, p, st, items) {
+  const r = render(p.thumb, THUMB, THUMB, st, thumbMeta(p)), ctx = cv.getContext('2d');
   cv.width = r.width; cv.height = r.height;
-  cv.getContext('2d').drawImage(r, 0, 0);
+  ctx.drawImage(r, 0, 0);
+  if (!items || !p.items.length) return;
+  const k = Math.min(r.width, r.height) / Math.min(p.prev.width, p.prev.height), W = p.prev.width * k, H = p.prev.height * k;
+  ctx.translate((r.width - W) / 2, (r.height - H) / 2);
+  for (const it of p.items) Stickers.drawItem(ctx, it, W, H);
 }
 
 function renderStrip() {
@@ -974,7 +988,7 @@ function renderStrip() {
   box.innerHTML = P.photos.map((p, i) => `<button class="pf-thumb${i === P.cur ? ' on' : ''}" data-i="${i}" title="${esc(p.name)}">
     <canvas></canvas><span class="x" data-x="${i}" title="Remove this photo">×</span></button>`).join('') +
     '<label class="pf-thumb pf-add" title="Add more photos">+<input type="file" id="pfMore" accept="image/*" multiple hidden></label>';
-  box.querySelectorAll('button canvas').forEach((cv, i) => paintThumb(cv, P.photos[i], settingsFor(P.photos[i])));
+  box.querySelectorAll('button canvas').forEach((cv, i) => paintThumb(cv, P.photos[i], settingsFor(P.photos[i]), true));
 }
 
 let looksFor = null;
@@ -1026,6 +1040,16 @@ function renderControls() {
   for (const b of document.querySelectorAll('#pfFormat button')) b.classList.toggle('on', b.dataset.fmt === P.format);
   $('#pfLinked').checked = P.linked;
   $('#pfLinkedRow').hidden = P.photos.length < 2;
+  renderItemTools();
+}
+
+function renderItemTools() {
+  const it = selItem(), size = $('#pfItemSize');
+  $('#pfItemEdit').hidden = !it;
+  $('#pfItemHint').hidden = !!it;
+  if (!it) return;
+  size.value = clamp(Math.round(it.size * 100), 2, 60);
+  size.nextElementSibling.textContent = size.value;
 }
 
 function renderSave() {
@@ -1106,11 +1130,95 @@ $('#pfLinked').addEventListener('change', (e) => {
   renderAll();
 });
 
-const compare = (on) => { if (P.comparing !== on) { P.comparing = on; drawPreview(); } };
-for (const el of [$('#pfCompare'), $('#pfCanvas')]) {
-  el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); compare(true); });
-  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(ev, () => compare(false));
+const compare = (on) => { if (P.comparing !== on) { P.comparing = on; drawPreview(true); } };
+$('#pfCompare').addEventListener('pointerdown', (e) => { $('#pfCompare').setPointerCapture(e.pointerId); compare(true); });
+
+// ---------- stickers ----------
+
+// A sticker change: the preview follows at once (the filters are not run again), the strip a moment later.
+function itemsChanged() {
+  renderItemTools();
+  drawPreview(true);
+  clearTimeout(stripTimer);
+  stripTimer = setTimeout(renderStrip, 180);
 }
+function addItem(props) {
+  const p = curPhoto();
+  if (!p) return;
+  const n = p.items.length % 5;
+  const it = { x: 0.5 + n * 0.03, y: 0.5 + n * 0.03, rot: 0, ...props, id: P.nextItem++ };
+  p.items.push(it);
+  P.sel = it.id;
+  itemsChanged();
+}
+function deleteItem() {
+  const p = curPhoto();
+  p.items = p.items.filter((it) => it.id !== P.sel);
+  P.sel = null;
+  itemsChanged();
+}
+const editItem = (fn) => { const it = selItem(); if (it) { fn(it); itemsChanged(); } };
+
+$('#pfStickerPick').innerHTML = Stickers.pickerHtml();
+$('#pfAddSticker').onclick = () => {
+  $('#pfStickerPick').hidden = !$('#pfStickerPick').hidden;
+  $('#pfAddSticker').classList.toggle('on', !$('#pfStickerPick').hidden);
+};
+$('#pfStickerPick').addEventListener('click', (e) => Stickers.onPick(e, 0.2, addItem));
+$('#pfStickerFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try { addItem(await Stickers.fromFile(file)); } catch { $('#pfMsg').textContent = `Could not open ${file.name} — this browser can't read that format.`; }
+});
+$('#pfItemSize').addEventListener('input', (e) => editItem((it) => { it.size = Number(e.target.value) / 100; }));
+$('#pfItemDup').onclick = () => { const it = selItem(); if (it) addItem({ ...it, x: Math.min(0.95, it.x + 0.04), y: Math.min(0.95, it.y + 0.04) }); };
+$('#pfItemDel').onclick = deleteItem;
+document.addEventListener('keydown', (e) => {
+  if (!isPhotosTab() || !selItem() || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteItem(); }
+  else if (e.key === 'Escape') { P.sel = null; itemsChanged(); }
+});
+
+// On the picture, a press on a sticker picks it up; anywhere else it shows the original for as long as it is held.
+const pfStage = $('#pfCanvas');
+let itemDrag = null;
+function stageAt(e) {
+  const r = pfStage.getBoundingClientRect(), p = curPhoto();
+  const x = (e.clientX - r.left) * pfStage.width / r.width, y = (e.clientY - r.top) * pfStage.height / r.height;
+  return { x, y, hit: p && !P.comparing ? Stickers.itemAt(p.items, selItem(), x, y, pfStage.width, pfStage.height, screenUnit(pfStage)) : null };
+}
+pfStage.addEventListener('pointerdown', (e) => {
+  if (e.button) return;
+  const at = stageAt(e);
+  pfStage.setPointerCapture(e.pointerId);
+  if (!at.hit) {
+    if (P.sel != null) { P.sel = null; renderItemTools(); }
+    return compare(true);
+  }
+  e.preventDefault();
+  P.sel = at.hit.it.id;
+  itemDrag = { it: at.hit.it, part: at.hit.part, side: at.hit.side, x: at.x, y: at.y, start: { ...at.hit.it } };
+  itemsChanged();
+});
+pfStage.addEventListener('pointermove', (e) => {
+  const at = stageAt(e);
+  if (!itemDrag) { pfStage.style.cursor = !at.hit ? '' : at.hit.part === 'size' ? 'nwse-resize' : at.hit.part === 'rot' ? 'grab' : 'move'; return; }
+  Stickers.dragTo(itemDrag, at, pfStage.width, pfStage.height);
+  itemsChanged();
+});
+for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  $('#pfCompare').addEventListener(ev, () => compare(false));
+  pfStage.addEventListener(ev, () => { itemDrag = null; compare(false); });
+}
+pfStage.addEventListener('wheel', (e) => { // over a sticker the wheel resizes it
+  const at = stageAt(e);
+  if (!at.hit) return;
+  e.preventDefault();
+  P.sel = at.hit.it.id;
+  at.hit.it.size = clamp(at.hit.it.size * Math.exp(-e.deltaY * 0.0015), 0.02, 1.5);
+  itemsChanged();
+}, { passive: false });
 
 $('#pfStrip').addEventListener('click', (e) => {
   if (e.target.dataset.x != null) return removePhoto(Number(e.target.dataset.x));
@@ -1150,9 +1258,9 @@ async function exportBlob(p) {
   else if (settingsFor(p).real) await ensureFaces(p).catch(() => {}); // without the face finder the fix still does everything but the eyes
   const bmp = await createImageBitmap(p.file);
   try {
-    const c = render(bmp, bmp.width, bmp.height, settingsFor(p), metaFor(p));
+    const c = render(bmp, bmp.width, bmp.height, settingsFor(p), metaFor(p)), ctx = c.getContext('2d');
+    for (const it of p.items) Stickers.drawItem(ctx, it, c.width, c.height);
     if (P.format === 'jpeg') { // JPEG has no transparency: put white behind see-through pictures
-      const ctx = c.getContext('2d');
       ctx.globalCompositeOperation = 'destination-over';
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, c.width, c.height);
