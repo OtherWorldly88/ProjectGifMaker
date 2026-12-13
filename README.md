@@ -78,6 +78,7 @@ Drop one photo or a whole batch, pick a look, and save them all at once.
 - **Adjust**: brightness, contrast, saturation and warmth.
 - **Natural fix**: makes AI-generated pictures read as real photographs, with Amount and Amateur sliders.
 - Apply the same look to every photo in a batch, or set each one separately.
+- **Stickers**: the same set as the GIFs tab, or your own image. Drag to move, resize and turn them; they go on top of the look, on that photo only.
 - Hold to compare with the original.
 - Save as JPEG or PNG at the photo's full size.
 
@@ -97,7 +98,7 @@ Open one photo to edit it, or several to arrange them into a collage. You can al
 - **Freeform** mode to move, resize, turn and overlap photos, with Scatter and Line up as grid.
 - Spacing, rounded corners and background colour.
 - Zoom each photo within its frame, shuffle the photos, or jump into cropping one.
-- Add text, emoji stickers or your own image.
+- Add text, stickers (the same set as the GIFs tab) or your own image.
 
 ### Saving
 
@@ -112,6 +113,7 @@ Open one photo to edit it, or several to arrange them into a collage. You can al
 | `server.js` | The server: uploads, analysis, loop finding, motion following and GIF encoding through ffmpeg and gifski |
 | `public/app.js` | GIFs tab |
 | `public/gifx.js` | Filters on video |
+| `public/stickers.js` | Text and stickers on still pictures, shared by the two photo tabs |
 | `public/filters.js` | Photo filters tab |
 | `public/collage.js` | Collage & crop tab |
 | `public/vendor/mediapipe/` | Face detection used by the face lenses |

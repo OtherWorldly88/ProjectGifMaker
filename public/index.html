@@ -292,6 +292,23 @@
         <label class="pf-slider">Warmth <input type="range" id="pfWarm" min="-100" max="100" value="0"><output>0</output></label>
       </div>
       <div class="panel">
+        <div class="panel-head">Stickers</div>
+        <div class="ce-row">
+          <button id="pfAddSticker" class="ghost">+ Sticker</button>
+          <label class="ghost" title="Use your own picture as a sticker (PNG with transparency works best)">+ Your image<input type="file" id="pfStickerFile" accept="image/*" hidden></label>
+        </div>
+        <div class="sticker-pick ce-pick" id="pfStickerPick" hidden></div>
+        <div id="pfItemEdit" class="ce-item" hidden>
+          <label class="pf-slider" style="margin-top:0">Size <input type="range" id="pfItemSize" min="2" max="60" value="10"><output>10</output></label>
+          <div class="ce-row">
+            <button id="pfItemDup" class="ghost">Duplicate</button>
+            <button id="pfItemDel" class="ghost" title="Shortcut: Delete">Delete</button>
+          </div>
+          <p class="hint" style="margin:0">Drag it to move it. The square handle resizes, the round one turns.</p>
+        </div>
+        <p id="pfItemHint" class="hint">Stickers go on top of the look, on this photo only.</p>
+      </div>
+      <div class="panel">
         <div class="panel-head">Save</div>
         <div class="chips" id="pfFormat" style="margin-left:0">
           <button data-fmt="jpeg" title="Small files, right for photos">JPEG</button>
@@ -433,6 +450,7 @@
 </main>
 
 <script src="app.js"></script>
+<script src="stickers.js"></script>
 <script src="filters.js"></script>
 <script src="gifx.js"></script>
 <script src="collage.js"></script>

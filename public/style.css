@@ -295,7 +295,7 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn { visi
 .ce-layouts canvas { display: block; pointer-events: none; }
 .ce-pick { margin: 10px 0 0; max-height: 170px; overflow-y: auto; }
 .ce-item { display: grid; gap: 10px; }
-#ceItemEdit { margin-top: 12px; }
+#ceItemEdit, #pfItemEdit { margin-top: 12px; }
 #ceText, #ceFont { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; color: var(--text); font: inherit; }
 #ceText { width: 100%; resize: vertical; }
 
