@@ -10,7 +10,7 @@
 <header>
   <h1>GIF Maker</h1>
   <nav class="tabs" id="tabs">
-    <button data-tab="gif" class="on">GIFs</button><button data-tab="photos">Photo filters</button><button data-tab="edit">Collage &amp; crop</button>
+    <button data-tab="gif" class="on">GIFs</button><button data-tab="photos">Photo filters</button><button data-tab="edit">Collage &amp; crop</button><button data-tab="video">Video editor</button>
   </nav>
   <span id="fileInfo" class="file-info"></span>
   <button id="newBtn" class="ghost" hidden>Open another video</button>
@@ -35,6 +35,7 @@
   <section id="work" class="work" hidden>
     <div class="left">
       <div class="player">
+       <div id="stage" class="stage">
         <video id="video" playsinline muted preload="auto"></video>
         <canvas id="fxCanvas" class="fx-canvas" hidden></canvas>
         <div id="ovLayer" class="ov-layer">
@@ -46,6 +47,7 @@
             <i data-c="nw"></i><i data-c="n"></i><i data-c="ne"></i><i data-c="w"></i><i data-c="e"></i><i data-c="sw"></i><i data-c="s"></i><i data-c="se"></i>
           </div>
         </div>
+       </div>
         <video id="pv" class="pv" loop muted playsinline hidden></video>
         <div id="pvBadge" class="pv-badge" hidden></div>
         <div id="playerMsg" class="player-msg" hidden></div>
@@ -447,6 +449,138 @@
     </div>
   </section>
  </div>
+ <div id="tabVideo" hidden>
+  <section id="veDrop" class="drop">
+    <div class="drop-inner">
+      <h2>Drop videos, pictures and sounds here</h2>
+      <p>or</p>
+      <label class="btn primary">Choose files<input type="file" id="veFile" accept="video/*,image/*,audio/*,.mkv,.mov,.avi,.webm,.ts,.mp3,.wav,.m4a,.flac,.ogg" multiple hidden></label>
+      <p class="hint">Arrange clips on layered tracks, trim and split them, add music, and export an MP4.</p>
+      <p id="veDropMsg" class="hint" hidden></p>
+    </div>
+  </section>
+
+  <section id="veWork" hidden>
+    <div class="ve-top">
+      <div class="panel ve-binpanel">
+        <div class="panel-head">Media</div>
+        <label class="btn" title="You can also drop files anywhere on the page">+ Add files<input type="file" id="veAdd" accept="video/*,image/*,audio/*,.mkv,.mov,.avi,.webm,.ts,.mp3,.wav,.m4a,.flac,.ogg" multiple hidden></label>
+        <div id="veBin" class="ve-bin"></div>
+        <p id="veMsg" class="hint"></p>
+      </div>
+
+      <div class="ve-centre">
+        <div class="ve-stage"><div id="veWrap" class="ve-wrap"><canvas id="veCanvas" title="Drag a clip to move it, scroll over it to resize it"></canvas>
+          <div id="veCropLayer" class="crop-layer edit" hidden><div id="veCropBox" class="crop-box"><i data-c="nw"></i><i data-c="n"></i><i data-c="ne"></i><i data-c="w"></i><i data-c="e"></i><i data-c="sw"></i><i data-c="s"></i><i data-c="se"></i></div></div>
+        </div></div>
+        <div class="transport">
+          <button id="vePlay" class="btn">Play</button>
+          <span id="veClock" class="clock">0:00.0 / 0:00.0</span>
+          <span class="spacer"></span>
+          <button id="veSplit" class="ghost" title="Cuts the clip under the playhead in two. Shortcut: S">Split at playhead</button>
+          <button id="veDelete" class="ghost" title="Shortcut: Delete">Delete clip</button>
+          <button id="veClose" class="ghost" title="Slides the clips on the selected clip's track together so there are no gaps">Close gaps</button>
+        </div>
+      </div>
+
+      <div class="ve-side">
+        <div class="panel">
+          <div class="panel-head">Canvas</div>
+          <div class="chips" id="veShapes" style="margin-left:0"></div>
+          <div class="chips" id="veQuals" style="margin:8px 0 0"></div>
+          <p id="veSizeInfo" class="hint"></p>
+          <div class="panel-head section">Background</div>
+          <span class="swatches" id="veBgs"></span>
+        </div>
+        <div class="panel" id="veClipPanel">
+          <div class="panel-head">Selected clip</div>
+          <p id="veClipName" class="ve-clipname"></p>
+          <div id="vePicTools">
+            <div id="veTextTools" class="ce-item" hidden>
+              <textarea id="veText" rows="2" placeholder="Caption text" spellcheck="false"></textarea>
+              <div class="ce-row">
+                <select id="veFont" title="Font">
+                  <option value="impact">Impact</option><option value="bold">Heavy</option><option value="clean">Clean</option>
+                  <option value="serif">Serif</option><option value="comic">Comic</option><option value="mono">Mono</option>
+                </select>
+                <div class="chips" id="veStyle" style="margin-left:0"></div>
+              </div>
+              <span class="swatches" id="veColors"></span>
+            </div>
+            <div class="ce-row">
+              <div class="chips" id="veModes" style="margin-left:0" title="Fit shows the whole clip. Fill covers the picture and trims what hangs over."></div>
+              <button id="veCentre" class="ghost" title="Back to the middle at normal size">Reset position</button>
+            </div>
+            <label class="pf-slider">Size <input type="range" id="veScale" min="10" max="300" value="100"><output>100</output></label>
+            <div class="ce-row" id="veCropRow" style="margin-top:12px;align-items:center">
+              <button id="veCrop" class="ghost" title="Cuts away the edges of this clip. What is left fills the clip's place in the picture.">Crop</button>
+              <button id="veCropReset" class="ghost" hidden>Reset crop</button>
+              <span id="veCropInfo" class="tool-info"></span>
+            </div>
+          </div>
+          <div id="veSoundTools">
+            <label class="pf-slider">Volume <input type="range" id="veVol" min="0" max="100" value="100"><output>100</output></label>
+            <div class="ce-row" style="margin-top:10px"><button id="veMute" class="ghost">Mute</button></div>
+          </div>
+          <label class="ve-len" id="veLenRow">Shown for <input id="veLen" type="number" min="0.1" step="0.5"> s</label>
+          <p id="veClipInfo" class="hint"></p>
+        </div>
+        <details class="panel fx-panel" id="vxPanel">
+          <summary><span class="panel-head">Filters</span><span id="vxSummary" class="tool-info">Off</span></summary>
+          <div class="chips" style="margin:12px 0 0">
+            <button id="vxReal" title="For AI-generated video: makes it read as real camera footage">Natural fix</button>
+          </div>
+          <label class="pf-slider">Amount <input type="range" id="vxRealAmt" min="10" max="100" value="60" disabled><output>60</output></label>
+          <label class="pf-slider" title="How much it should look like everyday phone footage rather than a professionally lit shot">Amateur <input type="range" id="vxRealAm" min="0" max="100" value="50" disabled><output>50</output></label>
+          <div class="panel-head section">Look</div>
+          <div class="pf-looks" id="vxLooks"></div>
+          <label class="pf-slider">Strength <input type="range" id="vxStrength" min="0" max="100" value="100"><output>100</output></label>
+          <div class="panel-head section">Effects</div>
+          <div class="chips" id="vxFx" style="margin-left:0"></div>
+          <div class="panel-head section">Adjust</div>
+          <label class="pf-slider">Brightness <input type="range" id="vxBright" min="-100" max="100" value="0"><output>0</output></label>
+          <label class="pf-slider">Contrast <input type="range" id="vxContrast" min="-100" max="100" value="0"><output>0</output></label>
+          <label class="pf-slider">Saturation <input type="range" id="vxSat" min="-100" max="100" value="0"><output>0</output></label>
+          <label class="pf-slider">Warmth <input type="range" id="vxWarm" min="-100" max="100" value="0"><output>0</output></label>
+          <div class="chips" style="margin:14px 0 0">
+            <button id="vxCompare" class="ghost">Hold to see original</button>
+            <button id="vxReset" class="ghost">Reset filters</button>
+          </div>
+          <p class="hint">Filters go over the whole picture, captions and stickers included.</p>
+        </details>
+        <div class="panel">
+          <div class="panel-head">Export</div>
+          <div class="pf-save">
+            <button id="veExport" class="btn primary">Export MP4</button>
+            <div class="bar" hidden><i id="veBar"></i></div>
+            <div id="veResult" class="ce-row" hidden>
+              <a id="veSave" class="btn primary" download>Save the MP4</a>
+              <button id="veSend" class="btn" title="Opens the finished edit in the GIFs tab">Open in GIFs</button>
+              <span id="veSaveInfo" class="tool-info"></span>
+            </div>
+            <p id="veExportMsg" class="hint"></p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel ve-tlpanel">
+      <div class="transport" style="margin-top:0">
+        <span class="panel-head" style="margin:0">Timeline</span>
+        <span class="spacer"></span>
+        <button id="veAddText" class="ghost" title="Adds a caption at the playhead, on the top track">+ Caption</button>
+        <button id="veAddSticker" class="ghost">+ Sticker</button>
+        <button id="veAddV" class="ghost" title="Adds a video track above the others; what is on it is drawn over the tracks below">+ Video track</button>
+        <button id="veAddA" class="ghost">+ Sound track</button>
+        <label class="ve-zoom">Zoom <input type="range" id="veZoom" min="8" max="240" value="60"></label>
+      </div>
+      <div class="sticker-pick" id="veStickerPick" hidden></div>
+      <div class="ve-tl" id="veTl"><div id="veTlInner" class="ve-tlinner"></div></div>
+      <p id="veEmpty" class="hint">Press + on a file, or drag it onto a track. Higher video tracks are drawn over lower ones.</p>
+      <p class="hint">Drag clips to move or reorder them, drag their ends to trim. Keys: Space play, S split, Delete remove, ← → step one frame (Shift for 1 s).</p>
+    </div>
+  </section>
+ </div>
 </main>
 
 <script src="app.js"></script>
@@ -454,5 +588,6 @@
 <script src="filters.js"></script>
 <script src="gifx.js"></script>
 <script src="collage.js"></script>
+<script src="editor.js"></script>
 </body>
 </html>

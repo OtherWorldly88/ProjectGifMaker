@@ -1,6 +1,6 @@
 # ProjectGifMaker
 
-A local web app that turns a video clip into the best-looking GIF that fits a size budget, with a photo filter editor and a collage maker alongside it.
+A local web app that turns a video clip into the best-looking GIF that fits a size budget, with a photo filter editor, a collage maker and a simple video editor alongside it.
 
 It runs entirely on your own computer. The server has no npm dependencies, and photos opened in the two photo tabs never leave the browser.
 
@@ -105,6 +105,22 @@ Open one photo to edit it, or several to arrange them into a collage. You can al
 - JPEG or PNG, at full size or 1080, 2048 or 4096 px on the longest side depending on mode.
 - **Open in Photo filters** carries the result straight to the Photo filters tab.
 
+## Video editor
+
+Arrange videos, pictures and sounds on a timeline and export an MP4 with sound.
+
+- **Layered tracks**: video tracks stack, so a clip or picture on a higher track is drawn over the ones below (picture-in-picture, a logo over footage). Sound tracks are mixed together. Add more of either.
+- **Media**: videos, GIFs, pictures and sound files. Press + to add one at the end, or drag it onto a track.
+- **Trim, split, reorder**: drag a clip's ends to trim it, split it at the playhead, drag it to move it or to another track. On a track with no gaps, dragging a clip reorders it. Close gaps slides a track's clips together.
+- **Canvas**: 16:9, 9:16, 1:1, 4:5 or 4:3 at 720p or 1080p, with a background colour.
+- **Fit and position**: each clip either fits inside the picture or fills it. Drag it in the preview to move it, scroll to resize it.
+- **Sound**: volume and mute for each clip and each sound.
+- **Captions and stickers**: added at the playhead as clips on the top track, so they are trimmed, moved and split like anything else. Captions have the same fonts, styles and colours as in the GIFs tab; stickers are the same emoji and drawn set.
+- **Filters**: the looks, effects, adjustments and Natural fix from the Photo filters tab, applied over the whole picture with a live preview. Film grain makes the MP4 much larger.
+- **Export**: saves an MP4 (H.264 with AAC sound, 30 frames per second), up to 10 minutes long.
+- **Open in GIFs** carries the finished edit to the GIFs tab to make a size-budgeted GIF from it.
+- Keyboard: Space to play, S to split, Delete to remove, arrow keys to step one frame (Shift for one second).
+
 ## Project layout
 
 | Path | What it is |
@@ -116,6 +132,7 @@ Open one photo to edit it, or several to arrange them into a collage. You can al
 | `public/stickers.js` | Text and stickers on still pictures, shared by the two photo tabs |
 | `public/filters.js` | Photo filters tab |
 | `public/collage.js` | Collage & crop tab |
+| `public/editor.js` | Video editor tab |
 | `public/vendor/mediapipe/` | Face detection used by the face lenses |
 | `tools/` | Optional local copy of gifski |
 | `data/` | Uploads, working files and finished GIFs. Created on start and not tracked by git |

@@ -127,9 +127,7 @@ function openVideo(resp, file) {
   $('#newBtn').hidden = false;
   $('#fileInfo').textContent = [resp.name, `${i.width}×${i.height}`, `${+i.fps.toFixed(2)} fps`, fmtTime(i.duration),
     i.codec + (i.hdr ? ' HDR' : ''), fmtMB(i.size || file.size)].join('  ·  ');
-  $('.player').style.aspectRatio = `${i.width} / ${i.height}`;
-  $('.player').style.maxWidth = `calc(62vh * ${i.width / i.height})`;
-  $('.player').style.marginInline = 'auto';
+  layoutPlayer();
 
   proxyTried = false;
   $('#playerMsg').hidden = true;
@@ -587,11 +585,29 @@ $('#targetChips').addEventListener('click', (e) => {
 const cropLayer = $('#cropLayer');
 const MIN_CROP = 32;
 
+// The player shows what will be in the GIF: with a crop set it takes the crop's shape and the video
+// (with everything laid over it) is enlarged and shifted so the cropped part fills it. While the crop
+// is being edited the whole frame is shown again.
+function layoutPlayer() {
+  if (!S.info) return;
+  const W = S.info.width, H = S.info.height;
+  const c = (!S.cropMode && S.crop) || { x: 0, y: 0, w: W, h: H };
+  const p = $('.player').style, st = $('#stage').style;
+  p.aspectRatio = `${c.w} / ${c.h}`;
+  p.maxWidth = `calc(62vh * ${c.w / c.h})`;
+  p.marginInline = 'auto';
+  st.width = (W / c.w * 100) + '%';
+  st.height = (H / c.h * 100) + '%';
+  st.left = (-c.x / c.w * 100) + '%';
+  st.top = (-c.y / c.h * 100) + '%';
+}
+
 function renderCrop() {
   if (!S.info) return;
   const W = S.info.width, H = S.info.height;
   const c = S.crop || { x: 0, y: 0, w: W, h: H };
-  cropLayer.hidden = !(S.cropMode || S.crop);
+  layoutPlayer();
+  cropLayer.hidden = !S.cropMode; // outside crop editing the player is zoomed to the crop, so there is nothing to mark
   cropLayer.classList.toggle('edit', S.cropMode);
   const box = $('#cropBox').style;
   box.left = (c.x / W * 100) + '%';
@@ -885,9 +901,79 @@ function popsicle(bands) { // an ice lolly on a stick; one colour, or stacked ba
     <path d="M65 70 V140 M95 70 V140" stroke="#000000" stroke-opacity=".14" stroke-width="9"/>
     <path d="M49 132 V70 a31 31 0 0 1 12 -24" stroke="#ffffff" stroke-opacity=".65" stroke-width="6"/></g></svg>`;
 }
+// A round Christmas bauble with a gold cap and hanging loop. `deco` is what is painted on it.
+function ornament(color, dark, deco) {
+  const arm = '<path d="M0 -46 V46 M-13 -33 L0 -22 L13 -33 M-13 33 L0 22 L13 33"/>';
+  const star = (x, y, r) => `<path transform="translate(${x} ${y}) scale(${r})" d="M0 -10 L2.9 -3.1 L9.5 -3.1 L4.2 1.6 L5.9 8.1 L0 4.4 L-5.9 8.1 L-4.2 1.6 L-9.5 -3.1 L-2.9 -3.1 z"/>`;
+  const art = {
+    plain: '',
+    bands: `<path d="M10 104 q22 -14 45 0 t45 0 t45 0 t45 0 v20 q-22 14 -45 0 t-45 0 t-45 0 t-45 0 z" fill="#ffffff"/>
+      <path d="M10 146 h180 v12 h-180 z" fill="#ffd24d"/><path d="M10 82 h180 v8 h-180 z" fill="#ffd24d"/>`,
+    dots: [[62, 96, 9], [104, 84, 7], [146, 104, 9], [80, 136, 8], [124, 128, 10], [54, 160, 7], [100, 172, 9], [148, 158, 8], [118, 198, 6], [74, 194, 6]]
+      .map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#ffffff"/>`).join(''),
+    snow: `<g transform="translate(100 134)" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">${
+      [0, 60, 120].map((a) => `<g transform="rotate(${a})">${arm}</g>`).join('')}</g>`,
+    zigzag: `<path d="M10 122 l18 -24 l18 24 l18 -24 l18 24 l18 -24 l18 24 l18 -24 l18 24 l18 -24 l18 24" fill="none" stroke="#ffd24d" stroke-width="9" stroke-linejoin="round"/>
+      <path d="M10 150 h180 M10 164 h180" stroke="#ffffff" stroke-width="6"/>`,
+    stars: `<g fill="#ffd24d">${star(100, 126, 3)}${star(54, 150, 1.5)}${star(148, 152, 1.6)}${star(70, 96, 1.2)}${star(134, 94, 1.3)}${star(98, 186, 1.4)}</g>`,
+  }[deco];
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 224" width="400" height="448"><defs>
+    <radialGradient id="b" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#ffffff" stop-opacity=".55"/><stop offset=".35" stop-color="#ffffff" stop-opacity="0"/><stop offset="1" stop-color="#000000" stop-opacity=".38"/></radialGradient>
+    <linearGradient id="c" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#b8860b"/><stop offset=".45" stop-color="#ffe9a3"/><stop offset="1" stop-color="#b8860b"/></linearGradient>
+    <clipPath id="k"><circle cx="100" cy="134" r="82"/></clipPath></defs>
+    <circle cx="100" cy="18" r="11" fill="none" stroke="#b8860b" stroke-width="5"/>
+    <rect x="80" y="30" width="40" height="26" rx="5" fill="url(#c)" stroke="#7a5a08" stroke-width="4"/>
+    <circle cx="100" cy="134" r="82" fill="${color}"/>
+    <g clip-path="url(#k)">${art}</g>
+    <circle cx="100" cy="134" r="82" fill="url(#b)" stroke="${dark}" stroke-width="5"/>
+    <ellipse cx="68" cy="96" rx="13" ry="22" transform="rotate(32 68 96)" fill="#ffffff" fill-opacity=".5"/></svg>`;
+}
 const DRAWN = {
   'Candy cane': candyCane('#e11d2a', '#8a1010'),
   'Candy cane (green)': candyCane('#17a34a', '#0c5c2a', '#e11d2a'),
+  'Ornament (red)': ornament('#d81e2c', '#7d0f17', 'plain'),
+  'Ornament (gold)': ornament('#f2b632', '#946a0c', 'plain'),
+  'Ornament (red bands)': ornament('#d81e2c', '#7d0f17', 'bands'),
+  'Ornament (green dots)': ornament('#17964a', '#0b5327', 'dots'),
+  'Ornament (blue snowflake)': ornament('#2b6fe0', '#143a80', 'snow'),
+  'Ornament (purple zigzag)': ornament('#8a3fd6', '#4a1c7c', 'zigzag'),
+  'Ornament (silver stars)': ornament('#c9d0d8', '#6d7682', 'stars'),
+  'Ornament (green)': ornament('#17964a', '#0b5327', 'plain'),
+  'Ornament (pink)': ornament('#ff5fa2', '#a8285f', 'plain'),
+  'Ornament (pink dots)': ornament('#ff5fa2', '#a8285f', 'dots'),
+  'Ornament (pink snowflake)': ornament('#ff7ab8', '#a8285f', 'snow'),
+  'Ornament (pink stars)': ornament('#ff8fc4', '#a8285f', 'stars'),
+  'Christmas tree': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 250" width="400" height="500">
+    <rect x="84" y="204" width="32" height="38" rx="4" fill="#8a5a2b" stroke="#4f3113" stroke-width="5"/>
+    <g fill="#1f9d4d" stroke="#0c5c2a" stroke-width="5" stroke-linejoin="round">
+    <path d="M100 118 L182 212 H18 z"/><path d="M100 72 L164 158 H36 z" fill="#27b35a"/><path d="M100 30 L146 104 H54 z" fill="#32c768"/></g>
+    <g fill="none" stroke="#ffd24d" stroke-width="5" stroke-linecap="round"><path d="M66 92 q34 18 70 -4"/><path d="M50 144 q50 22 102 -6"/><path d="M34 196 q66 24 134 -6"/></g>
+    <g stroke="#00000055" stroke-width="2"><circle cx="84" cy="80" r="7" fill="#e11d2a"/><circle cx="118" cy="98" r="7" fill="#3d7bff"/><circle cx="70" cy="132" r="8" fill="#ffd24d"/>
+    <circle cx="108" cy="150" r="8" fill="#e11d2a"/><circle cx="138" cy="134" r="7" fill="#ff5fa2"/><circle cx="56" cy="186" r="8" fill="#3d7bff"/>
+    <circle cx="96" cy="200" r="8" fill="#ff5fa2"/><circle cx="134" cy="192" r="8" fill="#ffd24d"/><circle cx="160" cy="200" r="7" fill="#e11d2a"/></g>
+    <path d="M100 4 L107 22 L126 23 L111 35 L116 54 L100 43 L84 54 L89 35 L74 23 L93 22 z" fill="#ffd24d" stroke="#b8860b" stroke-width="4" stroke-linejoin="round"/></svg>`,
+  'Snowman': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 250" width="400" height="500"><defs>
+    <radialGradient id="s" cx=".38" cy=".32" r=".8"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfdcec"/></radialGradient></defs>
+    <g fill="none" stroke="#6b4423" stroke-width="6" stroke-linecap="round"><path d="M52 138 L14 108 M26 118 L16 132 M30 121 L30 102"/><path d="M148 138 L186 108 M174 118 L184 132 M170 121 L170 102"/></g>
+    <g fill="url(#s)" stroke="#7f93ad" stroke-width="5"><circle cx="100" cy="186" r="58"/><circle cx="100" cy="92" r="42"/></g>
+    <path d="M62 118 q38 22 76 0 l4 14 q-42 24 -84 0 z" fill="#e11d2a" stroke="#8a1010" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M118 130 l10 44 l-18 2 l-6 -42 z" fill="#e11d2a" stroke="#8a1010" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M56 54 h88" stroke="#1c1c1c" stroke-width="10" stroke-linecap="round"/>
+    <path d="M70 52 V14 q0 -6 6 -6 h48 q6 0 6 6 V52 z" fill="#2a2a2a" stroke="#000000" stroke-width="4" stroke-linejoin="round"/><path d="M70 40 h60 v10 h-60 z" fill="#e11d2a"/>
+    <g fill="#1c1c1c"><circle cx="85" cy="82" r="5.5"/><circle cx="115" cy="82" r="5.5"/>
+    <circle cx="80" cy="104" r="3"/><circle cx="90" cy="110" r="3"/><circle cx="100" cy="112" r="3"/><circle cx="110" cy="110" r="3"/><circle cx="120" cy="104" r="3"/>
+    <circle cx="100" cy="160" r="6"/><circle cx="100" cy="186" r="6"/><circle cx="100" cy="212" r="6"/></g>
+    <path d="M100 90 L140 98 L100 102 z" fill="#ff8a1e" stroke="#b4540a" stroke-width="3" stroke-linejoin="round"/></svg>`,
+  'Gingerbread man': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 240" width="400" height="480">
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#7a431a" stroke-width="52"><path d="M100 96 V150 M36 108 H164 M100 150 L64 208 M100 150 L136 208"/></g><circle cx="100" cy="50" r="42" fill="#7a431a"/>
+    <g stroke="#c47a3a" stroke-width="42"><path d="M100 96 V150 M36 108 H164 M100 150 L64 208 M100 150 L136 208"/></g><circle cx="100" cy="50" r="37" fill="#c47a3a"/>
+    <g stroke="#ffffff" stroke-width="5"><path d="M24 96 q6 12 0 24 M176 96 q-6 12 0 24"/><path d="M48 196 q12 -4 22 6 M152 196 q-12 -4 -22 6"/>
+    <path d="M80 58 q20 18 40 0"/></g></g>
+    <g fill="#3a2010"><circle cx="85" cy="42" r="5.5"/><circle cx="115" cy="42" r="5.5"/></g>
+    <g fill="#ff6fa5"><circle cx="72" cy="56" r="6" fill-opacity=".7"/><circle cx="128" cy="56" r="6" fill-opacity=".7"/></g>
+    <path d="M100 86 l-16 -8 v16 z M100 86 l16 -8 v16 z" fill="#e11d2a" stroke="#8a1010" stroke-width="3" stroke-linejoin="round"/>
+    <g stroke="#00000040" stroke-width="2"><circle cx="100" cy="114" r="7" fill="#e11d2a"/><circle cx="100" cy="138" r="7" fill="#17a34a"/></g></svg>`,
   'Popsicle (cherry)': popsicle(['#ff4d5e']),
   'Popsicle (orange)': popsicle(['#ff9a2e']),
   'Popsicle (grape)': popsicle(['#9b5cf0']),
@@ -1033,8 +1119,11 @@ function itemAlpha(it, t) {
   return t < S.sel.start || t > S.sel.end ? (itemShown(it, t) ? 1 : 0) : 0;
 }
 
+// Following starts on the frame it was set on (the earliest fix point). Before that frame the item
+// stays where it was put, as if it were not followed at all.
+const tracked = (it, t) => !!it.track && t >= it.track.start - 1e-3;
 function itemPos(it, t) {
-  if (!it.track) return { x: keyVal(it, t, 'x'), y: keyVal(it, t, 'y') };
+  if (!tracked(it, t)) return { x: keyVal(it, t, 'x'), y: keyVal(it, t, 'y') };
   const p = trackAt(it.track, t); // where the target is, plus how far the item sits from it
   return { x: p[0] + it.off.x, y: p[1] + it.off.y };
 }
@@ -1296,7 +1385,8 @@ function paintOverlay() {
   const t = vid.currentTime, W = S.info.width, H = S.info.height;
   ovPaintedT = t;
   const dpr = window.devicePixelRatio || 1;
-  const cw = Math.round(r.width * dpr), ch = Math.round(r.height * dpr);
+  const fitK = Math.min(1, 4096 / (Math.max(r.width, r.height) * dpr)); // zoomed in on a small crop, the layer is far larger than the player
+  const cw = Math.round(r.width * dpr * fitK), ch = Math.round(r.height * dpr * fitK);
   if (ovCanvas.width !== cw || ovCanvas.height !== ch) { ovCanvas.width = cw; ovCanvas.height = ch; }
   const ctx = ovCanvas.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1420,9 +1510,9 @@ function renderOverlay() {
     else if (it.trackError) msg = it.trackError;
     else if (it.track) {
       const fixes = it.anchors.length > 1 ? ` · ${it.anchors.length} fix points` : '';
-      if (S.sel.start < it.track.start - 0.1 || S.sel.end > trackEnd(it.track) + 0.1) msg = `The selection now runs beyond what was followed — press Follow again.`;
+      if (S.sel.end > trackEnd(it.track) + 0.1) msg = `The selection now runs beyond what was followed — press Follow again.`;
       else if (lost.length) msg = `Lost the target for ${lost.reduce((a, r) => a + r[1] - r[0], 0).toFixed(1)} s (red on the timeline)${fixes}. Scrub there and drag the item back onto the target to correct it, or hide it for those stretches.`;
-      else msg = `Following${fixes}. If it slips, scrub to that frame and drag the item back onto the target. Alt+drag shifts it relative to the target.`;
+      else msg = `Following from ${fmtTime(it.track.start)}${fixes}; before that it stays put. If it slips, scrub to that frame and drag the item back onto the target. Alt+drag shifts it relative to the target.`;
     }
     $('#ovFollowInfo').textContent = msg;
   }
@@ -1496,7 +1586,7 @@ ovLayer.addEventListener('pointermove', (e) => {
   // now if the item is animated and has none here), or simply the item.
   const grab = () => {
     if (!d.hold) {
-      d.hold = d.mode === 'move' && it.track ? it.off : it.keys.length ? keyAt(it, d.t) : it;
+      d.hold = d.mode === 'move' && tracked(it, d.t) ? it.off : it.keys.length ? keyAt(it, d.t) : it;
       d.ix = d.hold.x; d.iy = d.hold.y;
     }
     return d.hold;
@@ -1546,7 +1636,7 @@ const endOvDrag = () => {
   if (!ovDrag) return;
   const d = ovDrag, it = d.it;
   ovDrag = null;
-  if (d.mode === 'move' && d.moved && it.track && !d.alt) {
+  if (d.mode === 'move' && d.moved && tracked(it, vid.currentTime) && !d.alt) {
     // Dropping a followed item says "the target is here on this frame": that becomes a fix point
     // and the path is worked out again around it.
     const t = vid.currentTime, p = itemPos(it, t);
@@ -1671,12 +1761,18 @@ async function follow(it) {
     it.trackError = 'None of its fix points are inside the selection — stop following and start again from a frame in it.';
     return renderOverlay();
   }
+  // Only the part from the first fix point on is followed.
+  const from = Math.max(S.sel.start, Math.min(...anchors.map((a) => a.t)));
+  if (S.sel.end - from < 0.25) {
+    it.trackError = 'There is too little of the selection left after this frame to follow anything — start from an earlier frame.';
+    return renderOverlay();
+  }
   const b = itemBox(it);
   ovTracking = { id: it.id, progress: 0, tok };
   renderOverlay();
   const current = () => ovTracking && ovTracking.tok === tok && S.video && S.video.id === id && S.items.includes(it);
   try {
-    const tr = await runJob('/api/track', { id, start: S.sel.start, dur: selLen(), anchors, size: Math.min(b.w, b.h) / S.info.height }, (j) => {
+    const tr = await runJob('/api/track', { id, start: from, dur: S.sel.end - from, anchors, size: Math.min(b.w, b.h) / S.info.height }, (j) => {
       if (!current()) return;
       ovTracking.progress = j.progress;
       renderOverlay();

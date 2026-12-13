@@ -336,11 +336,11 @@ function keyExpr(keys) {
 // in RGB. The browser works them out and sends a recipe: a colour table and up to two layers as
 // pictures (extra inputs after the captions and stickers), and numbers for the rest, which are
 // fractions of the frame's short side so they come out the same at every size.
-function fxGraph(o, w, h) {
+function fxGraph(o, w, h, first) {
   const f = o.fx;
   if (!f) return '';
   const u = Math.min(w, h);
-  let n = (o.overlays || []).length + 1, g = ',format=gbrp';
+  let n = first ?? (o.overlays || []).length + 1, g = ',format=gbrp'; // n: the input the first filter picture arrives on
   // A blurred copy mixed back in. (blend's opacity is the share of its first input in normal mode, but of the effect in the others.)
   const soften = (sigma, mode, opacity, tag) => {
     if (sigma < 0.25 || opacity < 0.005) return;
@@ -999,6 +999,177 @@ async function encodeGif(job, video, o) {
   }
 }
 
+// ---------- video editor ----------
+// The editor tab arranges clips, pictures and sounds on layered tracks. Its media is kept alongside the
+// GIF maker's uploads (same ids, same folder) with a `kind`, and a finished edit is rendered in one
+// ffmpeg run: every clip is its own input, pictures are stacked onto a plain background from the
+// bottom track up, and the sound of every clip is mixed together.
+
+const STILLS = ['png', 'mjpeg', 'webp', 'bmp', 'tiff', 'jpeg2000', 'jpegxl', 'av1', 'hevc'];
+
+async function probeMedia(file) {
+  const { stdout } = await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], { collect: true });
+  const j = JSON.parse(stdout.toString());
+  const streams = j.streams || [];
+  const v = streams.find((x) => x.codec_type === 'video' && !(x.disposition && x.disposition.attached_pic));
+  const hasAudio = streams.some((x) => x.codec_type === 'audio');
+  const format = String(j.format && j.format.format_name || '');
+  if (!v) {
+    const duration = Number(j.format && j.format.duration) || 0;
+    if (!hasAudio || !(duration > 0)) throw new Error('This file has no picture or sound that can be used.');
+    return { kind: 'audio', hasAudio: true, info: { duration, size: Number(j.format.size) || 0 } };
+  }
+  // A still picture: an image format, or a single frame with no running time.
+  const frames = Number(v.nb_frames) || 0;
+  const still = /image2|_pipe$|^(png|jpeg|webp|bmp|tiff)/.test(format) && v.codec_name !== 'gif' && frames <= 1 && STILLS.includes(v.codec_name) &&
+    !(Number(j.format.duration) > 0.2 && !/image2|_pipe/.test(format));
+  if (still) {
+    let rot = 0;
+    for (const sd of v.side_data_list || []) if (sd.rotation != null) rot = Number(sd.rotation);
+    const [width, height] = Math.abs(rot) % 180 === 90 ? [v.height, v.width] : [v.width, v.height];
+    if (!(width > 0 && height > 0)) throw new Error('Could not read this picture.');
+    return { kind: 'image', hasAudio: false, info: { width, height, duration: 0, hdr: null, codec: v.codec_name, size: Number(j.format.size) || 0 } };
+  }
+  return { kind: 'video', hasAudio, info: await probe(file) };
+}
+
+// GIFs cannot be seeked or played like video, so one is turned into a near-lossless working video.
+async function gifToVideo(file, out, info) {
+  await run('ffmpeg', ['-v', 'error', '-y', '-i', file,
+    '-vf', `fps=${Math.min(info.fps, 50).toFixed(3)},scale=out_color_matrix=bt709:out_range=tv,format=yuv444p`,
+    '-c:v', 'libx264', '-crf', '6', '-preset', 'veryfast', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+    '-an', '-movflags', '+faststart', out]);
+  return { ...(await probe(out)), codec: 'gif', size: info.size };
+}
+
+async function handleMediaUpload(req, res, url) {
+  const name = (url.searchParams.get('name') || 'file').slice(0, 200);
+  const ext = (/^\.[a-z0-9]{1,5}$/.exec(path.extname(name).toLowerCase()) || ['.bin'])[0];
+  const id = newId();
+  const file = path.join(UPLOADS, id + ext);
+  await pipeline(req, fs.createWriteStream(file));
+  let m, work = file, converted = false;
+  try {
+    m = await probeMedia(file);
+    if (m.kind === 'video' && m.info.codec === 'gif') {
+      work = path.join(UPLOADS, id + '.mp4');
+      m.info = await gifToVideo(file, work, m.info);
+      await rm(file);
+      converted = true;
+    }
+  } catch (e) {
+    await rm(file);
+    if (work !== file) await rm(work);
+    throw httpError(400, e.message);
+  }
+  const media = { id, name, path: work, kind: m.kind, hasAudio: m.hasAudio, info: m.info, converted };
+  videos.set(id, media);
+  await fsp.writeFile(path.join(UPLOADS, id + '.json'), JSON.stringify(media));
+  json(res, 200, { id, name, kind: m.kind, hasAudio: m.hasAudio, info: m.info, playUrl: converted ? `/source/${id}` : null });
+}
+
+const MAX_EDIT = 600; // seconds
+
+async function parseEdit(body) {
+  const num = (v, lo, hi, what) => {
+    v = Number(v);
+    if (!Number.isFinite(v) || v < lo || v > hi) throw httpError(400, `Bad edit settings (${what})`);
+    return v;
+  };
+  const even = (n) => Math.round(n / 2) * 2;
+  const p = { w: even(num(body.w, 16, 3840, 'width')), h: even(num(body.h, 16, 3840, 'height')), fps: num(body.fps || 30, 1, 60, 'frame rate'),
+    bg: /^#[0-9a-f]{6}$/i.test(body.bg || '') ? body.bg.slice(1) : '000000', clips: [], fx: parseFx(body.fx) };
+  if (!Array.isArray(body.clips) || !body.clips.length) throw httpError(400, 'There is nothing on the timeline yet.');
+  if (body.clips.length > 200) throw httpError(400, 'That is too many clips — 200 at most.');
+  for (const c of body.clips) {
+    const media = await getVideo(c.media);
+    const kind = media.kind || 'video';
+    const o = { media, kind, start: num(c.start, 0, MAX_EDIT, 'start'), dur: num(c.dur, 0.03, MAX_EDIT, 'length'), in: 0,
+      layer: Math.round(num(c.layer || 0, 0, 100, 'track')), volume: num(c.volume ?? 1, 0, 4, 'volume'), muted: !!c.muted };
+    if (kind !== 'image') {
+      o.in = num(c.in || 0, 0, media.info.duration, 'trim');
+      o.dur = Math.min(o.dur, media.info.duration - o.in);
+      if (o.dur < 0.03) continue;
+    }
+    if (kind !== 'audio') {
+      const b = c.box || {};
+      if (c.crop) { // how much is cut from each side of the clip's picture
+        const k = ['l', 't', 'r', 'b'].map((n) => num(c.crop[n] || 0, 0, 0.96, 'crop'));
+        if (k[0] + k[2] > 0.96 || k[1] + k[3] > 0.96) throw httpError(400, 'Bad crop');
+        if (k.some((v) => v > 0.0005)) o.crop = k;
+      }
+      o.box = { x: num(b.x ?? 0.5, -5, 6, 'position'), y: num(b.y ?? 0.5, -5, 6, 'position'), w: num(b.w ?? 1, 0.005, 20, 'size'), h: num(b.h ?? 1, 0.005, 20, 'size') };
+    }
+    p.clips.push(o);
+  }
+  p.total = Math.max(...p.clips.map((c) => c.start + c.dur));
+  if (!(p.total > 0.05)) throw httpError(400, 'There is nothing on the timeline yet.');
+  if (p.total > MAX_EDIT) throw httpError(400, `Edits are limited to ${MAX_EDIT / 60} minutes.`);
+  return p;
+}
+
+async function renderEdit(job, p) {
+  const args = [], parts = [], sounds = [];
+  const F = p.fps.toFixed(3), T = p.total.toFixed(3);
+  p.clips.forEach((c, i) => {
+    if (c.kind === 'image') args.push('-loop', '1', '-framerate', F, '-t', c.dur.toFixed(3), '-i', c.media.path);
+    else args.push('-ss', c.in.toFixed(3), '-t', c.dur.toFixed(3), '-i', c.media.path);
+    c.input = i;
+  });
+  parts.push(`color=c=0x${p.bg}:s=${p.w}x${p.h}:r=${F}:d=${T},format=yuv420p[b0]`);
+  // Bottom track first; within a track, in the order they play.
+  const pics = p.clips.filter((c) => c.kind !== 'audio').sort((a, b) => a.layer - b.layer || a.start - b.start);
+  pics.forEach((c, k) => {
+    const bw = Math.max(2, Math.round(c.box.w * p.w)), bh = Math.max(2, Math.round(c.box.h * p.h));
+    const x = Math.round(c.box.x * p.w - bw / 2), y = Math.round(c.box.y * p.h - bh / 2);
+    const end = c.start + c.dur;
+    const cut = c.crop ? `crop=iw*${(1 - c.crop[0] - c.crop[2]).toFixed(5)}:ih*${(1 - c.crop[1] - c.crop[3]).toFixed(5)}:iw*${c.crop[0].toFixed(5)}:ih*${c.crop[1].toFixed(5)},` : '';
+    parts.push(`[${c.input}:v]fps=${F},${cut}scale=${bw}:${bh}:force_original_aspect_ratio=increase:flags=bicubic,crop=${bw}:${bh},setsar=1` +
+      `${c.kind === 'video' ? tonemap(c.media.info) : ''},setpts=PTS-STARTPTS+${c.start.toFixed(3)}/TB[v${k}]`);
+    parts.push(`[b${k}][v${k}]overlay=x=${x}:y=${y}:eof_action=pass:enable='between(t,${(c.start - 0.001).toFixed(3)},${(end - 0.001).toFixed(3)})'[b${k + 1}]`);
+  });
+  p.clips.forEach((c) => {
+    if (c.kind === 'image' || !c.media.hasAudio || c.muted || c.volume <= 0) return;
+    const n = sounds.length;
+    parts.push(`[${c.input}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${c.volume.toFixed(3)},` +
+      `adelay=${Math.round(c.start * 1000)}:all=1[a${n}]`);
+    sounds.push(`[a${n}]`);
+  });
+  if (sounds.length) {
+    parts.push(`${sounds.join('')}amix=inputs=${sounds.length}:normalize=0:dropout_transition=0,alimiter=limit=0.95,apad,atrim=0:${T}[aout]`);
+  } else parts.push(`anullsrc=r=48000:cl=stereo,atrim=0:${T}[aout]`);
+
+  // Filters go over the finished picture, captions and all.
+  let picture = `[b${pics.length}]`;
+  if (p.fx) {
+    parts.push(`${picture}copy${fxGraph(p, p.w, p.h, p.clips.length)},format=yuv420p[vout]`);
+    args.push(...fxInputs(p));
+    picture = '[vout]';
+  }
+
+  const id = newId(), file = path.join(OUT, `${id}.mp4`);
+  try {
+    await withGraph(parts.join(';'), (fg) => run('ffmpeg', ['-v', 'error', '-y', ...args, ...fg, '-map', picture, '-map', '[aout]', '-t', T,
+      '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', F, '-c:a', 'aac', '-b:a', '192k',
+      '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', file], {
+      job,
+      onStdout: (d) => {
+        const m = /out_time_(?:us|ms)=(\d+)/.exec(d.toString());
+        if (m) job.progress = clamp(Number(m[1]) / 1e6 / p.total, 0, 0.99);
+      },
+    }));
+  } catch (e) {
+    await rm(file);
+    throw e;
+  }
+  // Also kept as an upload, so the GIFs tab can open it.
+  const info = await probe(file);
+  const video = { id, name: 'Video edit.mp4', path: file, kind: 'video', hasAudio: true, info, converted: true };
+  videos.set(id, video);
+  await fsp.writeFile(path.join(UPLOADS, id + '.json'), JSON.stringify(video));
+  return { url: `/out/${id}.mp4`, id, name: video.name, info, size: (await fsp.stat(file)).size, encoders: Object.keys(ENCODERS), playUrl: `/source/${id}` };
+}
+
 // ---------- http ----------
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -1097,6 +1268,14 @@ async function route(req, res) {
   let m;
 
   if (post && p === '/api/upload') return handleUpload(req, res, url);
+
+  if (post && p === '/api/media') return handleMediaUpload(req, res, url);
+
+  if (post && p === '/api/edit/render') {
+    const edit = await parseEdit(await readJson(req));
+    const job = createJob('edit', 'edit', (j) => renderEdit(j, edit));
+    return json(res, 200, { jobId: job.id });
+  }
 
   if (post && p === '/api/overlay') {
     const chunks = [];
@@ -1222,7 +1401,7 @@ async function route(req, res) {
 
   if ((m = /^\/proxy\/([a-f0-9]{16})$/.exec(p))) return sendFile(req, res, path.join(WORK, `${m[1]}-proxy.mp4`));
 
-  if ((m = /^\/out\/([a-f0-9]{16}\.gif)$/.exec(p))) {
+  if ((m = /^\/out\/([a-f0-9]{16}\.(?:gif|mp4))$/.exec(p))) {
     const dl = url.searchParams.get('dl');
     const headers = dl ? { 'Content-Disposition': `attachment; filename="${dl.replace(/[^\w\-. ]+/g, '')}"` } : {};
     return sendFile(req, res, path.join(OUT, m[1]), headers);
