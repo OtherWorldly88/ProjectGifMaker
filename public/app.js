@@ -928,6 +928,22 @@ function ornament(color, dark, deco) {
     <circle cx="100" cy="134" r="82" fill="url(#b)" stroke="${dark}" stroke-width="5"/>
     <ellipse cx="68" cy="96" rx="13" ry="22" transform="rotate(32 68 96)" fill="#ffffff" fill-opacity=".5"/></svg>`;
 }
+function ruler(light, dark, edge) { // a flat ruler lying corner to corner, with eleven numbered marks and four small ones between each
+  let ticks = '', nums = '';
+  for (let i = 0; i <= 60; i++) {
+    const x = (-8 + i * 3.6).toFixed(1);
+    ticks += `M${x} 80 v${i % 5 ? 7 : 15} `;
+    if (i % 5 === 0 && i > 0 && i < 60) nums += `<text x="${x}" y="111">${i / 5}</text>`;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="400" height="400"><defs>
+    <linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${light}"/><stop offset="1" stop-color="${dark}"/></linearGradient></defs>
+    <g transform="rotate(-45 100 100)">
+    <rect x="-13" y="83" width="232" height="40" rx="4" fill="#000000" fill-opacity=".3"/>
+    <rect x="-16" y="80" width="232" height="40" rx="4" fill="url(#r)" stroke="${edge}" stroke-width="4"/>
+    <path d="${ticks}" stroke="${edge}" stroke-width="1.7" fill="none"/>
+    <g font-family="Arial, sans-serif" font-weight="700" font-size="11" text-anchor="middle" fill="${edge}">${nums}</g>
+    <path d="M-12 116 H212" stroke="#ffffff" stroke-opacity=".35" stroke-width="2"/></g></svg>`;
+}
 const DRAWN = {
   'Candy cane': candyCane('#e11d2a', '#8a1010'),
   'Candy cane (green)': candyCane('#17a34a', '#0c5c2a', '#e11d2a'),
@@ -979,6 +995,7 @@ const DRAWN = {
   'Popsicle (grape)': popsicle(['#9b5cf0']),
   'Popsicle (blue)': popsicle(['#35b6ff']),
   'Popsicle (red, white, blue)': popsicle(['#ff4d5e', '#ffffff', '#3d7bff']),
+  Ruler: ruler('#ffe27a', '#f2b632', '#5c4306'),
   'Baseball bat': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="400" height="400"><defs>
     <linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0c27e"/><stop offset=".55" stop-color="#d89b52"/><stop offset="1" stop-color="#a86a2c"/></linearGradient></defs>
     <g transform="rotate(-45 100 100)" stroke="#5b3413" stroke-width="5" stroke-linejoin="round">
