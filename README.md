@@ -78,7 +78,7 @@ Drop one photo or a whole batch, pick a look, and save them all at once.
 - **Adjust**: brightness, contrast, saturation and warmth.
 - **Natural fix**: makes AI-generated pictures read as real photographs, with Amount and Amateur sliders.
 - Apply the same look to every photo in a batch, or set each one separately.
-- **Stickers**: the same set as the GIFs tab, or your own image. Drag to move, resize and turn them; they go on top of the look, on that photo only. **Mask** hides part of a sticker from any side.
+- **Stickers**: the same set as the GIFs tab, or your own image. Drag to move, resize and turn them; they go on top of the look, on that photo only. **Mask** hides part of a sticker from any side; the cut is square to the picture at the angle the sticker is turned to, then stays with it.
 - Hold to compare with the original.
 - Save as JPEG or PNG at the photo's full size.
 
@@ -98,7 +98,7 @@ Open one photo to edit it, or several to arrange them into a collage. You can al
 - **Freeform** mode to move, resize, turn and overlap photos, with Scatter and Line up as grid.
 - Spacing, rounded corners and background colour.
 - Zoom each photo within its frame, shuffle the photos, or jump into cropping one.
-- Add text, stickers (the same set as the GIFs tab) or your own image. **Mask** hides part of one from any side.
+- Add text, stickers (the same set as the GIFs tab) or your own image. **Mask** hides part of one from any side; the cut is square to the picture at the angle the item is turned to, then stays with it.
 
 ### Saving
 
@@ -114,6 +114,7 @@ Arrange videos, pictures and sounds on a timeline and export an MP4 with sound.
 - **Trim, split, reorder**: drag a clip's ends to trim it, split it at the playhead, drag it to move it or to another track. On a track with no gaps, dragging a clip reorders it. Close gaps slides a track's clips together.
 - **Canvas**: 16:9, 9:16, 1:1, 4:5 or 4:3 at 720p or 1080p, with a background colour.
 - **Fit and position**: each clip either fits inside the picture or fills it. Drag it in the preview to move it, scroll to resize it.
+- **Mask**: hides part of any clip, caption or sticker from any side, leaving the rest where it is.
 - **Sound**: volume and mute for each clip and each sound.
 - **Captions and stickers**: added at the playhead as clips on the top track, so they are trimmed, moved and split like anything else. Captions have the same fonts, styles and colours as in the GIFs tab; stickers are the same emoji and drawn set.
 - **Filters**: the looks, effects, adjustments and Natural fix from the Photo filters tab, applied over the whole picture with a live preview. Film grain makes the MP4 much larger.

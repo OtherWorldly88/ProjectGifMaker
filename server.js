@@ -1098,6 +1098,11 @@ async function parseEdit(body) {
         if (k[0] + k[2] > 0.96 || k[1] + k[3] > 0.96) throw httpError(400, 'Bad crop');
         if (k.some((v) => v > 0.0005)) o.crop = k;
       }
+      if (c.mask) { // how much of the clip is hidden from each side; the rest stays where it is
+        const k = ['l', 't', 'r', 'b'].map((n) => num(c.mask[n] || 0, 0, 0.96, 'mask'));
+        if (k[0] + k[2] > 0.96 || k[1] + k[3] > 0.96) throw httpError(400, 'Bad mask');
+        if (k.some((v) => v > 0.0005)) o.mask = k;
+      }
       o.box = { x: num(b.x ?? 0.5, -5, 6, 'position'), y: num(b.y ?? 0.5, -5, 6, 'position'), w: num(b.w ?? 1, 0.005, 20, 'size'), h: num(b.h ?? 1, 0.005, 20, 'size') };
     }
     p.clips.push(o);
@@ -1123,10 +1128,14 @@ async function renderEdit(job, p) {
     const bw = Math.max(2, Math.round(c.box.w * p.w)), bh = Math.max(2, Math.round(c.box.h * p.h));
     const x = Math.round(c.box.x * p.w - bw / 2), y = Math.round(c.box.y * p.h - bh / 2);
     const end = c.start + c.dur;
+    // A mask keeps only part of the clip's picture, which is then laid down where that part belongs.
+    const ml = c.mask ? Math.round(c.mask[0] * bw) : 0, mt = c.mask ? Math.round(c.mask[1] * bh) : 0;
+    const mw = c.mask ? Math.max(1, bw - ml - Math.round(c.mask[2] * bw)) : bw, mh = c.mask ? Math.max(1, bh - mt - Math.round(c.mask[3] * bh)) : bh;
+    const hide = c.mask ? `,crop=${mw}:${mh}:${ml}:${mt}` : '';
     const cut = c.crop ? `crop=iw*${(1 - c.crop[0] - c.crop[2]).toFixed(5)}:ih*${(1 - c.crop[1] - c.crop[3]).toFixed(5)}:iw*${c.crop[0].toFixed(5)}:ih*${c.crop[1].toFixed(5)},` : '';
-    parts.push(`[${c.input}:v]fps=${F},${cut}scale=${bw}:${bh}:force_original_aspect_ratio=increase:flags=bicubic,crop=${bw}:${bh},setsar=1` +
+    parts.push(`[${c.input}:v]fps=${F},${cut}scale=${bw}:${bh}:force_original_aspect_ratio=increase:flags=bicubic,crop=${bw}:${bh}${hide},setsar=1` +
       `${c.kind === 'video' ? tonemap(c.media.info) : ''},setpts=PTS-STARTPTS+${c.start.toFixed(3)}/TB[v${k}]`);
-    parts.push(`[b${k}][v${k}]overlay=x=${x}:y=${y}:eof_action=pass:enable='between(t,${(c.start - 0.001).toFixed(3)},${(end - 0.001).toFixed(3)})'[b${k + 1}]`);
+    parts.push(`[b${k}][v${k}]overlay=x=${x + ml}:y=${y + mt}:eof_action=pass:enable='between(t,${(c.start - 0.001).toFixed(3)},${(end - 0.001).toFixed(3)})'[b${k + 1}]`);
   });
   p.clips.forEach((c) => {
     if (c.kind === 'image' || !c.media.hasAudio || c.muted || c.volume <= 0) return;

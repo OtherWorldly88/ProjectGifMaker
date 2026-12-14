@@ -27,6 +27,7 @@ const E = {
   shape: 16 / 9, qual: 720, bg: '#000000',
   exporting: false, progress: 0, result: null, error: '',
   cropping: null, // the id of the clip whose crop is being edited
+  masking: null, // the id of the clip whose mask is being set
   fx: PhotoFX.defaults(), fxStats: null, fxDate: Date.now(), comparing: false,
 };
 const isStill = (c) => c.media.kind === 'image' || c.media.kind === 'text';
@@ -47,6 +48,11 @@ const outSize = () => (E.shape >= 1 ? { w: even(E.qual * E.shape), h: E.qual } :
 const NO_CROP = { l: 0, t: 0, r: 0, b: 0 };
 const cropOf = (c) => c.crop || NO_CROP;
 const isCropped = (c) => { const k = cropOf(c); return k.l + k.t + k.r + k.b > 0.0005; };
+// A clip's mask: how much of it is hidden from each side, as fractions of the place it takes in the picture.
+// Unlike a crop, what is left stays where it is and at the size it is.
+const maskOf = (c) => c.mask || NO_CROP;
+const isMasked = (c) => { const k = maskOf(c); return k.l + k.t + k.r + k.b > 0.0005; };
+const MASK_MAX = 0.95; // the most that can be hidden across one direction
 
 // Where a clip sits in the picture, as fractions of it: centre and size. "Fit" shows the whole clip
 // (bars where the shapes differ); "Fill" covers the picture and trims what hangs over.
@@ -273,7 +279,7 @@ function splitAtPlayhead() {
   const cut = E.t - c.start;
   // Each half of a caption gets its own copy, so they can be worded differently afterwards.
   const b = newClip(c.media.kind === 'text' ? textMedia({ ...c.media.item }) : c.media, c.track, E.t);
-  Object.assign(b, { crop: c.crop ? { ...c.crop } : null, in: isStill(c) ? 0 : c.in + cut, dur: c.dur - cut, mode: c.mode, scale: c.scale, x: c.x, y: c.y, volume: c.volume, muted: c.muted });
+  Object.assign(b, { crop: c.crop ? { ...c.crop } : null, mask: c.mask ? { ...c.mask } : null, in: isStill(c) ? 0 : c.in + cut, dur: c.dur - cut, mode: c.mode, scale: c.scale, x: c.x, y: c.y, volume: c.volume, muted: c.muted });
   c.dur = cut;
   E.sel = b.id;
   changed();
@@ -366,9 +372,21 @@ function drawCrop(c) {
   cropLayer.hidden = false;
 }
 
+// The clip whose mask is being set: the selected one, while it is on screen and nothing is playing.
+function maskClip() {
+  const c = selClip();
+  return c && E.masking === c.id && !E.playing && activeAt(c, E.t) ? c : null;
+}
+// Where the four mask handles sit on a clip's box (any units): [side, x, y].
+function maskHandles(c, b) {
+  const k = maskOf(c), mx = b.x + b.w * (k.l + (1 - k.l - k.r) / 2), my = b.y + b.h * (k.t + (1 - k.t - k.b) / 2);
+  return [['l', b.x + b.w * k.l, my], ['r', b.x + b.w * (1 - k.r), my], ['t', mx, b.y + b.h * k.t], ['b', mx, b.y + b.h * (1 - k.b)]];
+}
+
 function draw(now) {
   const cropping = cropClip();
   if (cropping) return drawCrop(cropping);
+  const masking = maskClip();
   const filtered = fxOn() && !E.comparing;
   const k = filtered ? Math.min(1, 640 / Math.max(cv.width, cv.height)) : 1; // filters are worked out on a smaller picture, to keep up
   const W = Math.round(cv.width * k), H = Math.round(cv.height * k);
@@ -385,7 +403,13 @@ function draw(now) {
       cx.imageSmoothingQuality = 'high';
       const q = cropOf(c), qw = sw * (1 - q.l - q.r), qh = sh * (1 - q.t - q.b); // the part of the source that is kept
       const k = Math.max(b.w / qw, b.h / qh);
-      cx.drawImage(src, sw * q.l + (qw - b.w / k) / 2, sh * q.t + (qh - b.h / k) / 2, b.w / k, b.h / k, b.x, b.y, b.w, b.h);
+      const paint = () => cx.drawImage(src, sw * q.l + (qw - b.w / k) / 2, sh * q.t + (qh - b.h / k) / 2, b.w / k, b.h / k, b.x, b.y, b.w, b.h);
+      const hid = isMasked(c), mk = maskOf(c);
+      cx.save();
+      if (hid && c === masking) { cx.globalAlpha = 0.25; paint(); cx.globalAlpha = 1; } // while masking, the hidden part stays faintly visible
+      if (hid) { cx.beginPath(); cx.rect(b.x + b.w * mk.l, b.y + b.h * mk.t, b.w * (1 - mk.l - mk.r), b.h * (1 - mk.t - mk.b)); cx.clip(); }
+      paint();
+      cx.restore();
     } else if (!c.media.playable) {
       cx.fillStyle = '#2e3238'; cx.fillRect(b.x, b.y, b.w, b.h);
       cx.fillStyle = '#9097a1'; cx.font = '14px system-ui'; cx.textAlign = 'center';
@@ -409,6 +433,11 @@ function draw(now) {
     const b = boxPx(c, cv.width, cv.height);
     out.strokeStyle = '#c6f24e'; out.lineWidth = 2;
     out.strokeRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
+    if (c === masking) { // a handle on each side, at the mask's edge
+      const u = cv.width / (cv.clientWidth || cv.width), hd = 8 * u;
+      out.fillStyle = '#4dd2ff'; out.strokeStyle = '#06222c'; out.lineWidth = 1.5 * u;
+      for (const [, x, y] of maskHandles(c, b)) { out.fillRect(x - hd, y - hd, hd * 2, hd * 2); out.strokeRect(x - hd, y - hd, hd * 2, hd * 2); }
+    }
   }
 }
 
@@ -452,6 +481,13 @@ const pvPoint = (e) => {
 cv.addEventListener('pointerdown', (e) => {
   if (E.cropping != null) return;
   const p = pvPoint(e);
+  const m = maskClip();
+  if (m) { // while masking, the clip is locked in place: only its mask handles can be dragged
+    const r = cv.getBoundingClientRect(), bx = boxOf(m), b = { x: (bx.x - bx.w / 2) * r.width, y: (bx.y - bx.h / 2) * r.height, w: bx.w * r.width, h: bx.h * r.height };
+    const near = maskHandles(m, b).find(([, x, y]) => Math.hypot(p.x * r.width - x, p.y * r.height - y) <= 16);
+    if (near) { pvDrag = { c: m, side: near[0] }; try { cv.setPointerCapture(e.pointerId); } catch { /* a pointer that is already gone */ } return; }
+    if (Math.abs(p.x - bx.x) <= bx.w / 2 && Math.abs(p.y - bx.y) <= bx.h / 2) return;
+  }
   const hit = E.clips.filter((c) => c.media.kind !== 'audio' && activeAt(c, E.t)).sort((a, b) => layerOf(b) - layerOf(a))
     .find((c) => { const b = boxOf(c); return Math.abs(p.x - b.x) <= b.w / 2 && Math.abs(p.y - b.y) <= b.h / 2; });
   E.sel = hit ? hit.id : null;
@@ -461,6 +497,16 @@ cv.addEventListener('pointerdown', (e) => {
 cv.addEventListener('pointermove', (e) => {
   if (!pvDrag) return;
   const p = pvPoint(e), c = pvDrag.c;
+  if (pvDrag.side) {
+    const b = boxOf(c), k = { ...maskOf(c) }, fx = (p.x - (b.x - b.w / 2)) / b.w, fy = (p.y - (b.y - b.h / 2)) / b.h;
+    if (pvDrag.side === 'l') k.l = clamp(fx, 0, MASK_MAX - k.r);
+    if (pvDrag.side === 'r') k.r = clamp(1 - fx, 0, MASK_MAX - k.l);
+    if (pvDrag.side === 't') k.t = clamp(fy, 0, MASK_MAX - k.b);
+    if (pvDrag.side === 'b') k.b = clamp(1 - fy, 0, MASK_MAX - k.t);
+    c.mask = k;
+    E.result = null;
+    return;
+  }
   let x = pvDrag.x + p.x - pvDrag.p.x, y = pvDrag.y + p.y - pvDrag.p.y;
   if (Math.abs(x - 0.5) < 0.015) x = 0.5; // the middle is sticky
   if (Math.abs(y - 0.5) < 0.015) y = 0.5;
@@ -474,6 +520,7 @@ cv.addEventListener('wheel', (e) => {
   const c = selClip();
   if (!c || c.media.kind === 'audio' || E.cropping != null) return;
   e.preventDefault();
+  if (E.masking === c.id) return; // its size is locked while its mask is being set
   c.scale = clamp(c.scale * (e.deltaY < 0 ? 1.05 : 1 / 1.05), 0.1, 4);
   E.result = null;
   renderSide();
@@ -657,6 +704,7 @@ function renderSide() {
   $('#veSizeInfo').textContent = `${w} × ${h}, ${FPS} frames per second`;
 
   const c = selClip(), pic = c && c.media.kind !== 'audio';
+  if (E.masking != null && (!pic || c.id !== E.masking)) E.masking = null; // masking ends when another clip is chosen
   // The panel is always there, so choosing a clip never shifts the page under the pointer.
   $('#veClipName').textContent = c ? c.media.name : 'Click a clip on the timeline or in the picture to adjust it.';
   $('#veClipName').classList.toggle('hint', !c);
@@ -683,6 +731,12 @@ function renderSide() {
     const q = cropOf(c);
     $('#veCropInfo').textContent = cropping ? 'Drag the corners or edges on the picture. What is inside the box is kept.'
       : isCropped(c) ? `${Math.round(c.media.w * (1 - q.l - q.r))}×${Math.round(c.media.h * (1 - q.t - q.b))} of ${c.media.w}×${c.media.h}` : '';
+    const masking = E.masking === c.id;
+    $('#veMask').textContent = masking ? 'Done masking' : 'Mask';
+    $('#veMask').classList.toggle('on', masking);
+    $('#veMaskReset').hidden = !isMasked(c);
+    $('#veMaskInfo').textContent = masking ? 'Size and position are locked. Drag a blue handle inward to hide that side.' : '';
+    $('#veScale').disabled = masking;
     if (pic) {
       chips('#veModes', [['fit', 'Fit'], ['fill', 'Fill']], c.mode, 'mode');
       $('#veScale').value = Math.round(c.scale * 100); $('#veScale').nextElementSibling.value = Math.round(c.scale * 100);
@@ -725,12 +779,24 @@ $('#veCrop').onclick = () => {
   const c = selClip();
   if (!c) return;
   if (E.cropping === c.id) { E.cropping = null; cropLayer.hidden = true; return changed(); }
+  E.masking = null;
   setPlaying(false);
   if (!activeAt(c, E.t)) E.t = c.start + Math.min(0.05, c.dur / 2); // the clip has to be on screen to be cropped
   E.cropping = c.id;
   renderSide();
 };
 $('#veCropReset').onclick = () => { const c = selClip(); if (c) { c.crop = null; changed(); } };
+$('#veMask').onclick = () => {
+  const c = selClip();
+  if (!c) return;
+  if (E.masking === c.id) { E.masking = null; return renderSide(); }
+  setPlaying(false);
+  E.cropping = null; cropLayer.hidden = true;
+  if (!activeAt(c, E.t)) E.t = c.start + Math.min(0.05, c.dur / 2); // the clip has to be on screen to be masked
+  E.masking = c.id;
+  renderSide();
+};
+$('#veMaskReset').onclick = () => { const c = selClip(); if (c) { c.mask = null; changed(); } };
 $('#veCentre').onclick = () => { const c = selClip(); if (c) { c.x = c.y = 0.5; c.scale = 1; changed(); } };
 $('#veLen').addEventListener('change', (e) => {
   const c = selClip();
@@ -898,7 +964,7 @@ async function project() {
     if (m.sent !== key || !m.id) { m.id = (await sendPicture(m.img, '/api/media?name=caption.png', 'a caption')).id; m.sent = key; }
   }
   return { w, h, fps: FPS, bg: E.bg, fx: await buildFx(), clips: E.clips.map((c) => ({ media: c.media.id, start: c.start, in: c.in, dur: c.dur, layer: layerOf(c),
-    volume: c.volume, muted: c.muted, box: c.media.kind === 'audio' ? undefined : boxOf(c), crop: isCropped(c) ? c.crop : undefined })) };
+    volume: c.volume, muted: c.muted, box: c.media.kind === 'audio' ? undefined : boxOf(c), crop: isCropped(c) ? c.crop : undefined, mask: isMasked(c) ? c.mask : undefined })) };
 }
 
 $('#veExport').onclick = async () => {

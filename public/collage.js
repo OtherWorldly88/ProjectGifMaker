@@ -489,7 +489,7 @@ function renderControls() {
       $('#ceItemMask').classList.toggle('on', masking());
       $('#ceItemMask').textContent = masking() ? 'Done masking' : 'Mask';
       $('#ceItemMaskClear').hidden = !Stickers.masked(it);
-      $('#ceItemTip').textContent = masking() ? 'Its size and position are locked. Drag a blue handle inward to hide that side of it.' : 'Drag it to move it. The square handle resizes, the round one turns.';
+      $('#ceItemTip').textContent = masking() ? 'It is locked in place. Drag a blue handle inward to hide that side. The cut is square to the picture as the item is turned now, and then stays with it: turn the item first to cut at another angle.' : 'Drag it to move it. The square handle resizes, the round one turns.';
       $('#ceItemSize').disabled = masking();
     }
   }
@@ -607,7 +607,11 @@ function deleteItem() {
   changed();
 }
 $('#ceItemDel').onclick = deleteItem;
-$('#ceItemMask').onclick = () => { S.col.mask = masking() ? null : S.col.sel; changed(); };
+$('#ceItemMask').onclick = () => {
+  S.col.mask = masking() ? null : S.col.sel;
+  if (masking()) Stickers.startMask(selItem());
+  changed();
+};
 $('#ceItemMaskClear').onclick = () => editItem(Stickers.clearMask);
 document.addEventListener('keydown', (e) => {
   if (!isTab() || S.mode !== 'collage' || !selItem() || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;

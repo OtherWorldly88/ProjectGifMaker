@@ -1055,7 +1055,7 @@ function renderItemTools() {
   $('#pfItemMask').classList.toggle('on', masking());
   $('#pfItemMask').textContent = masking() ? 'Done masking' : 'Mask';
   $('#pfItemMaskClear').hidden = !Stickers.masked(it);
-  $('#pfItemTip').textContent = masking() ? 'Its size and position are locked. Drag a blue handle inward to hide that side of it.' : 'Drag it to move it. The square handle resizes, the round one turns.';
+  $('#pfItemTip').textContent = masking() ? 'It is locked in place. Drag a blue handle inward to hide that side. The cut is square to the picture as the item is turned now, and then stays with it: turn the item first to cut at another angle.' : 'Drag it to move it. The square handle resizes, the round one turns.';
   $('#pfItemSize').disabled = masking();
 }
 
@@ -1181,7 +1181,11 @@ $('#pfStickerFile').addEventListener('change', async (e) => {
 $('#pfItemSize').addEventListener('input', (e) => editItem((it) => { it.size = Number(e.target.value) / 100; }));
 $('#pfItemDup').onclick = () => { const it = selItem(); if (it) addItem({ ...it, x: Math.min(0.95, it.x + 0.04), y: Math.min(0.95, it.y + 0.04) }); };
 $('#pfItemDel').onclick = deleteItem;
-$('#pfItemMask').onclick = () => { P.mask = masking() ? null : P.sel; itemsChanged(); };
+$('#pfItemMask').onclick = () => {
+  P.mask = masking() ? null : P.sel;
+  if (masking()) Stickers.startMask(selItem());
+  itemsChanged();
+};
 $('#pfItemMaskClear').onclick = () => editItem(Stickers.clearMask);
 document.addEventListener('keydown', (e) => {
   if (!isPhotosTab() || !selItem() || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;

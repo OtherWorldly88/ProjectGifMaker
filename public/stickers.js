@@ -23,11 +23,20 @@ function itemBox(it, W, H) {
   return { w: tw + pad * 2, h: lines.length * lh + pad * (it.style === 'box' ? 1.2 : 2), px, lines, lh };
 }
 
-// Mask: how much of an item is hidden from each side (left, top, right, bottom), as fractions of its
-// width and height, the same as on the GIFs tab.
+// Mask: how much of an item is hidden from each side (left, top, right, bottom). The sides are those of
+// the mask's own box, which is square to the picture at the angle the item had when masking began and
+// just large enough to hold the item; `it.mr` is how far that box is turned from the item. So turning
+// an item before masking it chooses the angle of the cut, and afterwards the cut turns with the item.
 const MASK = ['cl', 'ct', 'cr', 'cb'], MASK_COLOR = '#4dd2ff';
 const masked = (it) => MASK.some((p) => it[p] > 0);
-const clearMask = (it) => { for (const p of MASK) it[p] = 0; };
+const clearMask = (it) => { for (const p of MASK) it[p] = 0; it.mr = 0; };
+// Called when masking begins: a fresh mask is squared to the picture; one already made keeps its angle.
+const startMask = (it) => { if (!masked(it)) it.mr = -it.rot; };
+// The mask's box for an item's box: the same centre, turned by `it.mr`, holding the whole item.
+function maskBox(b, it) {
+  const a = it.mr || 0, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+  return { ...b, w: b.w * c + b.h * s, h: b.w * s + b.h * c, rot: (b.rot || 0) + a };
+}
 // The part of a box its mask leaves showing, as [x, y, w, h] around the centre; a side that is not masked is left open.
 function maskRect(b, it) {
   const far = 1e5;
@@ -53,8 +62,10 @@ function drawItem(ctx, it, W, H, ghost) {
   ctx.rotate(it.rot);
   ctx.imageSmoothingQuality = 'high';
   if (masked(it)) { // only the unmasked part is drawn
+    ctx.rotate(it.mr || 0);
     ctx.beginPath();
-    ctx.rect(...maskRect(b, it));
+    ctx.rect(...maskRect(maskBox(b, it), it));
+    ctx.rotate(-(it.mr || 0));
     ctx.clip();
   }
   if (it.type === 'image') ctx.drawImage(it.img, -b.w / 2, -b.h / 2, b.w, b.h);
@@ -91,9 +102,10 @@ function rotSide(b, W, H, u = 1) {
   const d = b.h / 2 + ROT_ARM * u, x = b.cx + Math.sin(b.rot) * d, y = b.cy - Math.cos(b.rot) * d, m = HANDLE * u;
   return x < m || y < m || x > W - m || y > H - m ? 1 : -1;
 }
-// With `mask` (the item whose mask is being set) the frame carries a handle on each side, at the mask's edge, and nothing else.
+// With `mask` (the item whose mask is being set) the frame is the mask's box, with a handle on each side at the mask's edge, and nothing else.
 function drawFrame(ctx, b, W, H, u = 1, mask) {
   const hd = HANDLE * u, arm = ROT_ARM * u;
+  if (mask) b = maskBox(b, mask);
   ctx.save();
   ctx.translate(b.cx, b.cy);
   ctx.rotate(b.rot);
@@ -118,6 +130,7 @@ function drawFrame(ctx, b, W, H, u = 1, mask) {
 // Which part of a box a point touches: a handle (when they are showing), the body, or nothing.
 // With `mask` the handles are the four mask ones, and the body is held but cannot be moved ('lock').
 function boxHit(b, x, y, W, H, handles, u = 1, mask) {
+  if (mask) b = maskBox(b, mask);
   const dx = x - b.cx, dy = y - b.cy, c = Math.cos(-b.rot), s = Math.sin(-b.rot), lx = dx * c - dy * s, ly = dx * s + dy * c;
   if (mask) {
     const near = maskHandles(b, mask).find(([, hx, hy]) => Math.hypot(lx - hx, ly - hy) <= HANDLE * 1.8 * u);
@@ -151,7 +164,7 @@ function dragTo(d, at, W, H) {
   const { it, part, start } = d, cx = start.x * W, cy = start.y * H;
   if (part === 'lock') return;
   if (MASK.includes(part)) { // a mask handle sets how much is hidden from its side, measured in the item's own (turned) frame
-    const b = itemBox(it, W, H), c = Math.cos(it.rot), s = Math.sin(it.rot), lim = (v, other) => Math.min(0.98 - (it[other] || 0), Math.max(0, v));
+    const b = maskBox(itemBox(it, W, H), it), c = Math.cos(it.rot + (it.mr || 0)), s = Math.sin(it.rot + (it.mr || 0)), lim = (v, other) => Math.min(0.98 - (it[other] || 0), Math.max(0, v));
     const fx = ((at.x - cx) * c + (at.y - cy) * s) / b.w + 0.5, fy = ((at.y - cy) * c - (at.x - cx) * s) / b.h + 0.5;
     if (part === 'cl') it.cl = lim(fx, 'cr');
     if (part === 'cr') it.cr = lim(1 - fx, 'cl');
@@ -196,5 +209,5 @@ async function fromFile(file) {
 // The pointer to show over a part of an item.
 const cursorOf = (part) => ({ size: 'nwse-resize', rot: 'grab', move: 'move', cl: 'ew-resize', cr: 'ew-resize', ct: 'ns-resize', cb: 'ns-resize', lock: 'default' }[part] || '');
 
-return { drawItem, itemBoxAt, drawFrame, boxHit, turnTo, itemAt, dragTo, pickerHtml, onPick, fromFile, masked, clearMask, cursorOf };
+return { drawItem, itemBoxAt, drawFrame, boxHit, turnTo, itemAt, dragTo, pickerHtml, onPick, fromFile, masked, clearMask, startMask, cursorOf };
 })();
