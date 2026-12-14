@@ -866,10 +866,12 @@ function render(src, sw, sh, st, meta, maxSide = Infinity) {
 
 // ---------- state ----------
 
-const P = { photos: [], cur: -1, shared: defaults(), linked: true, format: 'jpeg', busy: false, comparing: false, nextId: 1, sel: null, nextItem: 1 };
+const P = { photos: [], cur: -1, shared: defaults(), linked: true, format: 'jpeg', busy: false, comparing: false, nextId: 1, sel: null, nextItem: 1, mask: null };
 const curPhoto = () => P.photos[P.cur] || null;
 // Stickers belong to the photo they were put on (`p.items`), whatever look is shared across the batch.
 const selItem = () => (curPhoto() ? curPhoto().items.find((it) => it.id === P.sel) : null) || null;
+// The mask is being set on one item at a time (`P.mask`), and only while that item stays selected.
+const masking = () => P.mask != null && P.mask === P.sel && !!selItem();
 const settingsFor = (p) => (P.linked || !p.own ? P.shared : p.own);
 // `stats` (the measurements behind the natural fix) are worked out the first time they are needed.
 const statsFor = (p) => p.stats || (p.stats = analyse(p.prev));
@@ -968,8 +970,8 @@ function drawPreview(keep) {
   ctx.drawImage(r, 0, 0);
   $('#pfBadge').hidden = !P.comparing;
   if (P.comparing) return;
-  for (const it of p.items) Stickers.drawItem(ctx, it, cv.width, cv.height);
-  if (selItem()) Stickers.drawFrame(ctx, Stickers.itemBoxAt(selItem(), cv.width, cv.height), cv.width, cv.height, screenUnit(cv));
+  for (const it of p.items) Stickers.drawItem(ctx, it, cv.width, cv.height, masking() && it.id === P.sel);
+  if (selItem()) Stickers.drawFrame(ctx, Stickers.itemBoxAt(selItem(), cv.width, cv.height), cv.width, cv.height, screenUnit(cv), masking() ? selItem() : null);
 }
 
 // `items` adds the photo's stickers; the thumbnail shows the middle square of the photo, so they are placed to match.
@@ -1050,6 +1052,11 @@ function renderItemTools() {
   if (!it) return;
   size.value = clamp(Math.round(it.size * 100), 2, 60);
   size.nextElementSibling.textContent = size.value;
+  $('#pfItemMask').classList.toggle('on', masking());
+  $('#pfItemMask').textContent = masking() ? 'Done masking' : 'Mask';
+  $('#pfItemMaskClear').hidden = !Stickers.masked(it);
+  $('#pfItemTip').textContent = masking() ? 'Its size and position are locked. Drag a blue handle inward to hide that side of it.' : 'Drag it to move it. The square handle resizes, the round one turns.';
+  $('#pfItemSize').disabled = masking();
 }
 
 function renderSave() {
@@ -1174,6 +1181,8 @@ $('#pfStickerFile').addEventListener('change', async (e) => {
 $('#pfItemSize').addEventListener('input', (e) => editItem((it) => { it.size = Number(e.target.value) / 100; }));
 $('#pfItemDup').onclick = () => { const it = selItem(); if (it) addItem({ ...it, x: Math.min(0.95, it.x + 0.04), y: Math.min(0.95, it.y + 0.04) }); };
 $('#pfItemDel').onclick = deleteItem;
+$('#pfItemMask').onclick = () => { P.mask = masking() ? null : P.sel; itemsChanged(); };
+$('#pfItemMaskClear').onclick = () => editItem(Stickers.clearMask);
 document.addEventListener('keydown', (e) => {
   if (!isPhotosTab() || !selItem() || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteItem(); }
@@ -1186,7 +1195,7 @@ let itemDrag = null;
 function stageAt(e) {
   const r = pfStage.getBoundingClientRect(), p = curPhoto();
   const x = (e.clientX - r.left) * pfStage.width / r.width, y = (e.clientY - r.top) * pfStage.height / r.height;
-  return { x, y, hit: p && !P.comparing ? Stickers.itemAt(p.items, selItem(), x, y, pfStage.width, pfStage.height, screenUnit(pfStage)) : null };
+  return { x, y, hit: p && !P.comparing ? Stickers.itemAt(p.items, selItem(), x, y, pfStage.width, pfStage.height, screenUnit(pfStage), masking()) : null };
 }
 pfStage.addEventListener('pointerdown', (e) => {
   if (e.button) return;
@@ -1203,7 +1212,7 @@ pfStage.addEventListener('pointerdown', (e) => {
 });
 pfStage.addEventListener('pointermove', (e) => {
   const at = stageAt(e);
-  if (!itemDrag) { pfStage.style.cursor = !at.hit ? '' : at.hit.part === 'size' ? 'nwse-resize' : at.hit.part === 'rot' ? 'grab' : 'move'; return; }
+  if (!itemDrag) { pfStage.style.cursor = at.hit ? Stickers.cursorOf(at.hit.part) : ''; return; }
   Stickers.dragTo(itemDrag, at, pfStage.width, pfStage.height);
   itemsChanged();
 });
@@ -1215,6 +1224,7 @@ pfStage.addEventListener('wheel', (e) => { // over a sticker the wheel resizes i
   const at = stageAt(e);
   if (!at.hit) return;
   e.preventDefault();
+  if (masking() && at.hit.it.id === P.sel) return; // its size is locked while its mask is being set
   P.sel = at.hit.it.id;
   at.hit.it.size = clamp(at.hit.it.size * Math.exp(-e.deltaY * 0.0015), 0.02, 1.5);
   itemsChanged();

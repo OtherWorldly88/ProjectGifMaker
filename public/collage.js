@@ -18,7 +18,7 @@ const FORMATS = { jpeg: ['image/jpeg', '.jpg'], png: ['image/png', '.png'] };
 
 const S = { photos: [], cur: -1, mode: 'edit', nextId: 1, format: 'jpeg', busy: false, saved: 0,
   size: { edit: 0, collage: 2048 },
-  col: { shape: 1, layout: 0, gap: 2, round: 0, bg: '#ffffff', slots: [], items: [], sel: null, nextItem: 1, free: false, weights: null } };
+  col: { shape: 1, layout: 0, gap: 2, round: 0, bg: '#ffffff', slots: [], items: [], sel: null, mask: null, nextItem: 1, free: false, weights: null } };
 const newEdit = () => ({ k: 0, fh: false, fv: false, angle: 0, crop: { x: 0, y: 0, w: 1, h: 1 }, aspect: 'free' });
 const newSlot = (id) => ({ id, z: 1, ox: 0, oy: 0 });
 const cur = () => S.photos[S.cur] || null;
@@ -284,11 +284,15 @@ function drawSlot(ctx, src, slot, cell, W, H) {
 const TEXT_COLORS = ['#ffffff', '#111111', '#ffe14d', '#c6f24e', '#ff4d4d', '#4dd2ff', '#ff7ad9'];
 const { drawItem, itemBoxAt, drawFrame, boxHit, turnTo } = Stickers;
 const selItem = () => S.col.items.find((it) => it.id === S.col.sel) || null;
-const itemAt = (x, y, W, H) => Stickers.itemAt(S.col.items, selItem(), x, y, W, H);
+// The mask is being set on one item at a time (`col.mask`), and only while that item stays selected.
+const masking = () => S.col.mask != null && S.col.mask === S.col.sel && !!selItem();
+// Handles keep the same size on screen however small the collage is shown: this is collage pixels per screen pixel.
+const unit = () => { const cv = $('#ceCollage'); return cv.width / (cv.clientWidth || cv.width); };
+const itemAt = (x, y, W, H) => Stickers.itemAt(S.col.items, selItem(), x, y, W, H, unit(), masking());
 function slotAt(x, y, W, H) {
   const a = S.col.slots, p = cur(), sel = !selItem() && p && a.find((s) => s.id === p.id);
   if (sel) {
-    const h = boxHit(slotBox(sel, W, H), x, y, W, H, true);
+    const h = boxHit(slotBox(sel, W, H), x, y, W, H, true, unit());
     if (h && h.part !== 'move') return { slot: sel, ...h };
   }
   for (let i = a.length - 1; i >= 0; i--) if (boxHit(slotBox(a[i], W, H), x, y, W, H, false)) return { slot: a[i], part: 'move' };
@@ -369,6 +373,7 @@ let swapMark = -1; // the cell a dragged photo would land in
 function drawCollage() {
   const cv = $('#ceCollage'), col = S.col, [W, H] = collageDims(COLLAGE_PREVIEW);
   cv.width = W; cv.height = H;
+  fitBox(cv, W, H);
   const ctx = cv.getContext('2d');
   ctx.fillStyle = col.bg;
   ctx.fillRect(0, 0, W, H);
@@ -384,11 +389,10 @@ function drawCollage() {
     ctx.stroke();
   });
   ctx.setLineDash([]);
-  for (const it of col.items) drawItem(ctx, it, W, H);
+  for (const it of col.items) drawItem(ctx, it, W, H, masking() && it.id === col.sel);
   const picked = col.free && !selItem() && p && col.slots.find((slot) => slot.id === p.id);
-  if (picked) drawFrame(ctx, slotBox(picked, W, H), W, H);
-  if (selItem()) drawFrame(ctx, itemBoxAt(selItem(), W, H), W, H);
-  fitBox(cv, W, H);
+  if (picked) drawFrame(ctx, slotBox(picked, W, H), W, H, unit());
+  if (selItem()) drawFrame(ctx, itemBoxAt(selItem(), W, H), W, H, unit(), masking() ? selItem() : null);
 }
 
 function drawStage() {
@@ -482,6 +486,11 @@ function renderControls() {
         $('#ceColor').value = it.color;
       }
       slider('#ceItemSize', clamp(Math.round(it.size * 100), 2, 60));
+      $('#ceItemMask').classList.toggle('on', masking());
+      $('#ceItemMask').textContent = masking() ? 'Done masking' : 'Mask';
+      $('#ceItemMaskClear').hidden = !Stickers.masked(it);
+      $('#ceItemTip').textContent = masking() ? 'Its size and position are locked. Drag a blue handle inward to hide that side of it.' : 'Drag it to move it. The square handle resizes, the round one turns.';
+      $('#ceItemSize').disabled = masking();
     }
   }
   $('#ceSizes').innerHTML = SIZES[S.mode].map(([v, t]) => `<button data-size="${v}">${t}</button>`).join('');
@@ -598,6 +607,8 @@ function deleteItem() {
   changed();
 }
 $('#ceItemDel').onclick = deleteItem;
+$('#ceItemMask').onclick = () => { S.col.mask = masking() ? null : S.col.sel; changed(); };
+$('#ceItemMaskClear').onclick = () => editItem(Stickers.clearMask);
 document.addEventListener('keydown', (e) => {
   if (!isTab() || S.mode !== 'collage' || !selItem() || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteItem(); }
@@ -739,7 +750,7 @@ function dragDivider(at) {
 function hoverCursor(at) {
   const W = collage.width, H = collage.height;
   const hit = itemAt(at.x, at.y, W, H) || (S.col.free && slotAt(at.x, at.y, W, H));
-  if (hit) return hit.part === 'size' ? 'nwse-resize' : hit.part === 'rot' ? 'grab' : 'move';
+  if (hit) return Stickers.cursorOf(hit.part);
   const dv = !S.col.free && dividerAt(at.x, at.y, W, H);
   return dv ? (dv.alongY ? 'row-resize' : 'col-resize') : '';
 }
@@ -776,6 +787,7 @@ collage.addEventListener('wheel', (e) => {
   const at = cellAt(e), hit = itemAt(at.x, at.y, collage.width, collage.height);
   if (hit) { // over text or a sticker the wheel resizes that instead
     e.preventDefault();
+    if (masking() && hit.it.id === S.col.sel) return; // its size is locked while its mask is being set
     S.col.sel = hit.it.id;
     hit.it.size = clamp(hit.it.size * Math.exp(-e.deltaY * 0.0015), 0.02, 1.5);
     return changed();

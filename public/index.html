@@ -305,8 +305,10 @@
           <div class="ce-row">
             <button id="pfItemDup" class="ghost">Duplicate</button>
             <button id="pfItemDel" class="ghost" title="Shortcut: Delete">Delete</button>
+            <button id="pfItemMask" class="ghost" title="Locks the item and lets you hide part of it from any side">Mask</button>
+            <button id="pfItemMaskClear" class="ghost" hidden>Clear mask</button>
           </div>
-          <p class="hint" style="margin:0">Drag it to move it. The square handle resizes, the round one turns.</p>
+          <p id="pfItemTip" class="hint" style="margin:0">Drag it to move it. The square handle resizes, the round one turns.</p>
         </div>
         <p id="pfItemHint" class="hint">Stickers go on top of the look, on this photo only.</p>
       </div>
@@ -423,8 +425,10 @@
           <div class="ce-row">
             <button id="ceItemDup" class="ghost">Duplicate</button>
             <button id="ceItemDel" class="ghost" title="Shortcut: Delete">Delete</button>
+            <button id="ceItemMask" class="ghost" title="Locks the item and lets you hide part of it from any side">Mask</button>
+            <button id="ceItemMaskClear" class="ghost" hidden>Clear mask</button>
           </div>
-          <p class="hint" style="margin:0">Drag it to move it. The square handle resizes, the round one turns.</p>
+          <p id="ceItemTip" class="hint" style="margin:0">Drag it to move it. The square handle resizes, the round one turns.</p>
         </div>
         <div class="panel-head section">Selected photo</div>
         <label class="pf-slider">Zoom <input type="range" id="ceZoom" min="100" max="400" value="100"><output>100</output></label>
