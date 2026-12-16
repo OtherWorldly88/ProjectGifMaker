@@ -1,8 +1,8 @@
 # ProjectGifMaker
 
-A local web app that turns a video clip into the best-looking GIF that fits a size budget, with a photo filter editor, a collage maker and a simple video editor alongside it.
+A local web app that turns a video clip or a set of still photos into the best-looking GIF that fits a size budget, with a photo filter editor, a collage maker and a simple video editor alongside it.
 
-It runs entirely on your own computer. The server has no npm dependencies, and photos opened in the two photo tabs never leave the browser.
+It runs entirely on your own computer. The server has no npm dependencies, and photos opened in the two photo tabs never leave the browser. Photos animated in the GIFs tab go only to the server on your own computer.
 
 ## Getting started
 
@@ -23,6 +23,20 @@ Then open http://localhost:4747. On Windows, `start.bat` starts the server and o
 ## GIFs
 
 Drop in a video or an existing GIF, pick a moment, set a size budget, and get the best GIF that fits.
+
+### From still photos
+
+Drop one photo or many on the GIFs tab to animate them instead of a video. They are put in name order; drag them to rearrange.
+
+- **Picture**: the first photo's shape or 1:1, 4:3, 16:9, 4:5 or 9:16, at 480, 720 or 1080 px on the longer side. Photos either fill the picture or fit inside it over a background colour.
+- **Slideshow**: one photo after another, each shown for a set time, with an optional fade between them.
+- **Checkerboard**: the picture is cut into a grid of up to 16 by 16 squares, and only some are visible at a time. Set how long they stay, how long they take to fade in and out (0 for a hard cut), and how many show at once.
+- **Order**: Random (no square returns until all have been shown, with Shuffle again for a different draw), In order, Alternate (every other square, then the ones in between), or Pick yourself.
+- **Pick yourself** lists the steps of the animation. Click or drag across the picture to choose each step's squares; add, duplicate and delete steps, and choose which photo a step shows.
+- With several photos, the next one comes in after all squares have been shown, or on every step.
+- **Squares stay until the photo is complete** builds the photo up piece by piece. **Gap** separates the squares, and **Hidden part** lets the rest of the photo show through faintly.
+- The last step fades back into the first, so the GIF loops without a jump. Animations can run up to 60 seconds.
+- **Continue to GIF settings** opens the animation like a video, with everything below available. **Back to photos** returns to change it.
 
 ### Size targeting
 
@@ -129,6 +143,7 @@ Arrange videos, pictures and sounds on a timeline and export an MP4 with sound.
 | `morph.js` | The Morph loop: measures movement between the end and start and builds the in-between frames |
 | `server.js` | The server: uploads, analysis, loop finding, motion following and GIF encoding through ffmpeg and gifski |
 | `public/app.js` | GIFs tab |
+| `public/seq.js` | Photos to GIF: slideshow and checkerboard animation |
 | `public/gifx.js` | Filters on video |
 | `public/stickers.js` | Text and stickers on still pictures, shared by the two photo tabs |
 | `public/filters.js` | Photo filters tab |

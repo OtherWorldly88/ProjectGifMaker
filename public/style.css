@@ -247,7 +247,7 @@ label.ghost { cursor: pointer; }
 .tabs button { border: 0; background: transparent; color: var(--muted); border-radius: 999px; padding: 5px 14px; white-space: nowrap; }
 .tabs button:hover { color: var(--text); }
 .tabs button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
-body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn { visibility: hidden; }
+body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn, body:not([data-tab="gif"]) #seqBack { visibility: hidden; }
 
 /* photo filters */
 .pf-stage { position: relative; background: #000; border-radius: var(--radius); overflow: hidden; display: grid; place-items: center; min-height: 240px; }
@@ -358,3 +358,18 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn { visi
 .ve-wrap .crop-box [data-c="nw"], .ve-wrap .crop-box [data-c="ne"], .ve-wrap .crop-box [data-c="sw"], .ve-wrap .crop-box [data-c="se"] { margin: 7px; }
 .ve-wrap .crop-box [data-c="n"], .ve-wrap .crop-box [data-c="s"] { margin: 7px 0; }
 .ve-wrap .crop-box [data-c="e"], .ve-wrap .crop-box [data-c="w"] { margin: 0 7px; }
+
+/* photos to GIF */
+.sq-rows { display: grid; gap: 10px; }
+.sq-num { width: 76px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; color: var(--text); font-variant-numeric: tabular-nums; }
+#seq .pf-stage canvas { cursor: default; max-height: 60vh; }
+#seq .pf-stage canvas.pick { cursor: crosshair; }
+#sqStrip .pf-thumb { cursor: grab; }
+#sqStrip .pf-thumb.drag { opacity: .35; }
+#sqStrip .pf-thumb small, #sqSteps .pf-thumb small { position: absolute; left: 3px; bottom: 3px; padding: 0 5px; border-radius: 999px; background: #000c; color: #fff; font-size: 11px; line-height: 16px; pointer-events: none; }
+#sqSteps .pf-thumb { width: 64px; height: 64px; background: #000; }
+#sqSteps .pf-thumb canvas { object-fit: contain; }
+#sqStepsBox { margin-top: 4px; }
+#sqStepPhoto { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; color: var(--text); font: inherit; }
+#seq .create { margin-top: 18px; }
+#seq.busy .left, #seq.busy .panel > :not(.create) { pointer-events: none; opacity: .6; }

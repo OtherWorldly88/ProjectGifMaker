@@ -1179,6 +1179,115 @@ async function renderEdit(job, p) {
   return { url: `/out/${id}.mp4`, id, name: video.name, info, size: (await fsp.stat(file)).size, encoders: Object.keys(ENCODERS), playUrl: `/source/${id}` };
 }
 
+// ---------- photo sequences ----------
+// The GIFs tab can start from still photos instead of a video. The browser draws one finished picture
+// per step of the animation (a slide, or a set of checkerboard squares) and sends them as PNGs; here
+// they become a working video: each picture is held, then dissolved into the next, and the last one
+// dissolves back into the first so the clip loops. From then on it is a video like any other upload.
+
+const SEQ_FPS = 30;
+
+function parseSequence(body) {
+  const num = (v, lo, hi, what) => {
+    v = Number(v);
+    if (!Number.isFinite(v) || v < lo || v > hi) throw httpError(400, `Bad photo animation settings (${what})`);
+    return v;
+  };
+  const q = { w: Math.round(num(body.w, 16, 1920, 'width')), h: Math.round(num(body.h, 16, 1920, 'height')),
+    holdF: Math.round(num(body.hold, 0, 60, 'time shown') * SEQ_FPS), fadeF: Math.round(num(body.fade, 0, 30, 'fade') * SEQ_FPS) };
+  if (!Array.isArray(body.steps) || !body.steps.length) throw httpError(400, 'There are no photos to animate yet.');
+  if (body.steps.length > 300) throw httpError(400, 'That is too many steps — 300 at most.');
+  q.steps = body.steps.map((name) => {
+    const file = path.join(WORK, `${name}.png`);
+    if (!/^ov-[a-f0-9]{16}$/.test(name) || !fs.existsSync(file)) throw httpError(400, 'A picture of the animation was not found — please try again.');
+    return file;
+  });
+  if (q.steps.length === 1) { q.fadeF = 0; q.holdF = Math.max(q.holdF, SEQ_FPS); }
+  if (q.holdF + q.fadeF < 1) throw httpError(400, 'Each step needs to last at least one frame.');
+  q.total = q.steps.length * (q.holdF + q.fadeF);
+  if (q.total / SEQ_FPS > MAX_CLIP + 0.01) throw httpError(400, `The animation would run longer than ${MAX_CLIP} seconds. Use shorter times or fewer steps.`);
+  if (q.total < 15) throw httpError(400, 'The animation is too short — it needs to run for at least half a second.');
+  return q;
+}
+
+async function buildSequence(job, q) {
+  const { w, h, holdF, fadeF } = q, n = q.steps.length, size = w * h * 3;
+  const id = newId(), file = path.join(UPLOADS, id + '.mp4');
+  const decoded = new Map();
+  const picture = (i) => {
+    i %= n;
+    if (!decoded.has(i)) {
+      const p = run('ffmpeg', ['-v', 'error', '-i', q.steps[i], '-frames:v', '1', '-vf', `scale=${w}:${h}:flags=bicubic`,
+        '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { job, collect: true }).then(({ stdout }) => {
+        if (stdout.length !== size) throw new Error('A picture of the animation could not be read.');
+        return stdout;
+      });
+      p.catch(() => {}); // read ahead of time; the failure is reported where the picture is used
+      decoded.set(i, p);
+    }
+    return decoded.get(i);
+  };
+
+  if (job.cancelled) throw new Error('cancelled');
+  const enc = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${w}x${h}`, '-r', String(SEQ_FPS), '-i', 'pipe:0',
+    '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv444p',
+    '-c:v', 'libx264', '-crf', '6', '-preset', 'veryfast', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+    '-an', '-movflags', '+faststart', file], { windowsHide: true });
+  job.children.add(enc);
+  let err = '';
+  enc.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+  enc.stdin.on('error', () => {}); // the encoder exiting early surfaces through its exit code
+  const closed = new Promise((resolve) => {
+    enc.on('error', () => resolve(1));
+    enc.on('close', resolve);
+  });
+  const fail = () => new Error(job.cancelled ? 'cancelled' : `ffmpeg failed: ${err.trim().split(/\r?\n/).slice(-2).join(' | ') || 'could not write the clip'}`);
+  let written = 0;
+  const write = (buf) => new Promise((resolve, reject) => {
+    if (job.cancelled || enc.exitCode != null || enc.stdin.destroyed) return reject(fail());
+    enc.stdin.write(buf, (e) => {
+      job.progress = clamp(++written / q.total, 0, 0.98);
+      if (e) reject(fail()); else resolve();
+    });
+  });
+
+  try {
+    const mix = Buffer.alloc(size);
+    for (let k = 0; k < n; k++) {
+      const a = await picture(k);
+      if (n > 1) picture(k + 2);
+      for (let f = 0; f < holdF; f++) await write(a);
+      if (fadeF) {
+        const b = await picture(k + 1);
+        for (let f = 0; f < fadeF; f++) {
+          // With no hold the dissolve has to arrive at the next picture itself; with one, the hold shows it.
+          const m = Math.round((f + 1) / (holdF ? fadeF + 1 : fadeF) * 256);
+          for (let i = 0; i < size; i++) mix[i] = a[i] + (((b[i] - a[i]) * m) >> 8);
+          await write(mix);
+        }
+      }
+      if (k > 0) decoded.delete(k); // the first is needed again at the end
+    }
+    enc.stdin.end();
+    if (await closed !== 0) throw fail();
+  } catch (e) {
+    enc.kill();
+    await closed;
+    await rm(file);
+    throw e;
+  } finally {
+    job.children.delete(enc);
+    for (const p of decoded.values()) await p.catch(() => {});
+    for (const f of new Set(q.steps)) await rm(f);
+  }
+
+  const info = { ...(await probe(file)), codec: 'photos' };
+  const video = { id, name: q.name, path: file, kind: 'video', hasAudio: false, info, converted: true };
+  videos.set(id, video);
+  await fsp.writeFile(path.join(UPLOADS, id + '.json'), JSON.stringify(video));
+  return { id, name: video.name, info, size: (await fsp.stat(file)).size, encoders: Object.keys(ENCODERS), playUrl: `/source/${id}` };
+}
+
 // ---------- http ----------
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -1283,6 +1392,14 @@ async function route(req, res) {
   if (post && p === '/api/edit/render') {
     const edit = await parseEdit(await readJson(req));
     const job = createJob('edit', 'edit', (j) => renderEdit(j, edit));
+    return json(res, 200, { jobId: job.id });
+  }
+
+  if (post && p === '/api/sequence') {
+    const body = await readJson(req);
+    const q = parseSequence(body);
+    q.name = (typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Photos').slice(0, 200);
+    const job = createJob('sequence', 'sequence', (j) => buildSequence(j, q));
     return json(res, 200, { jobId: job.id });
   }
 

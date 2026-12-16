@@ -2074,7 +2074,18 @@ function renderResults() {
 // ---------- drop zone ----------
 
 const drop = $('#drop');
-$('#file').addEventListener('change', (e) => upload(e.target.files[0]));
+// Still photos go to the photo animation (seq.js); a video or a GIF opens on its own.
+const isStillPhoto = (f) => !/\.gif$/i.test(f.name) && f.type !== 'image/gif' && (/^image\//.test(f.type) || /\.(jpe?g|png|webp|bmp|avif)$/i.test(f.name));
+function openFiles(list) {
+  const files = [...(list || [])];
+  if (!files.length || S.encoding) return;
+  const photos = files.filter(isStillPhoto);
+  if (photos.length) return window.seqAdd(photos);
+  if (!$('#seq').hidden) return; // photos are being arranged; a video dropped there by mistake should not throw them away
+  resetToDrop();
+  upload(files[0]);
+}
+$('#file').addEventListener('change', (e) => { openFiles(e.target.files); e.target.value = ''; });
 for (const ev of ['dragenter', 'dragover']) {
   document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); });
 }
@@ -2083,11 +2094,7 @@ for (const ev of ['dragleave', 'drop']) {
 }
 document.addEventListener('drop', (e) => {
   if (document.body.dataset.tab !== 'gif') return; // dropped photos belong to the photo tabs
-  const f = e.dataTransfer && e.dataTransfer.files[0];
-  if (f && !S.encoding) {
-    resetToDrop();
-    upload(f);
-  }
+  if (e.dataTransfer) openFiles(e.dataTransfer.files);
 });
 
 function resetToDrop() {
@@ -2097,6 +2104,8 @@ function resetToDrop() {
   clearTimeout(analysisTimer);
   S.video = null; S.info = null; S.model = null; S.stale = false; S.analyzing = false;
   $('#work').hidden = true;
+  $('#seq').hidden = true;
+  $('#seqBack').hidden = true;
   $('#drop').hidden = false;
   $('#newBtn').hidden = true;
   $('#fileInfo').textContent = '';
