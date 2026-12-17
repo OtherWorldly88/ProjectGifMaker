@@ -900,7 +900,7 @@ async function needFaces() {
 }
 const isPhotosTab = () => document.body.dataset.tab === 'photos';
 
-const TABS = { gif: '#tabGif', photos: '#tabPhotos', edit: '#tabEdit', video: '#tabVideo' };
+const TABS = { gif: '#tabGif', anim: '#tabAnim', photos: '#tabPhotos', edit: '#tabEdit', video: '#tabVideo' };
 function setTab(tab) {
   if (!TABS[tab]) tab = 'gif';
   document.body.dataset.tab = tab;

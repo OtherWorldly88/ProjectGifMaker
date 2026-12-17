@@ -1,8 +1,8 @@
 # ProjectGifMaker
 
-A local web app that turns a video clip or a set of still photos into the best-looking GIF that fits a size budget, with a photo filter editor, a collage maker and a simple video editor alongside it.
+A local web app that turns a video clip or a set of still photos into the best-looking GIF that fits a size budget, with a photo animation maker, a photo filter editor, a collage maker and a simple video editor alongside it.
 
-It runs entirely on your own computer. The server has no npm dependencies, and photos opened in the two photo tabs never leave the browser. Photos animated in the GIFs tab go only to the server on your own computer.
+It runs entirely on your own computer. The server has no npm dependencies, and photos opened in the two photo tabs never leave the browser. Photos animated in the Photo animation tab go only to the server on your own computer.
 
 ## Getting started
 
@@ -23,20 +23,6 @@ Then open http://localhost:4747. On Windows, `start.bat` starts the server and o
 ## GIFs
 
 Drop in a video or an existing GIF, pick a moment, set a size budget, and get the best GIF that fits.
-
-### From still photos
-
-Drop one photo or many on the GIFs tab to animate them instead of a video. They are put in name order; drag them to rearrange.
-
-- **Picture**: the first photo's shape or 1:1, 4:3, 16:9, 4:5 or 9:16, at 480, 720 or 1080 px on the longer side. Photos either fill the picture or fit inside it over a background colour.
-- **Slideshow**: one photo after another, each shown for a set time, with an optional fade between them.
-- **Checkerboard**: the picture is cut into a grid of up to 16 by 16 squares, and only some are visible at a time. Set how long they stay, how long they take to fade in and out (0 for a hard cut), and how many show at once.
-- **Order**: Random (no square returns until all have been shown, with Shuffle again for a different draw), In order, Alternate (every other square, then the ones in between), or Pick yourself.
-- **Pick yourself** lists the steps of the animation. Click or drag across the picture to choose each step's squares; add, duplicate and delete steps, and choose which photo a step shows.
-- With several photos, the next one comes in after all squares have been shown, or on every step.
-- **Squares stay until the photo is complete** builds the photo up piece by piece. **Gap** separates the squares, and **Hidden part** lets the rest of the photo show through faintly.
-- The last step fades back into the first, so the GIF loops without a jump. Animations can run up to 60 seconds.
-- **Continue to GIF settings** opens the animation like a video, with everything below available. **Back to photos** returns to change it.
 
 ### Size targeting
 
@@ -81,6 +67,32 @@ Drop one photo or many on the GIFs tab to animate them instead of a video. They 
 ### Filters
 
 The looks, effects and adjustments from the Photo filters tab also work on video, with a live preview and a hold-to-compare button.
+
+## Photo animation
+
+Drop one photo or many to turn them into an animation, then carry it to the GIFs tab to make a GIF that fits your size budget. Photos dropped on the GIFs tab open here too. They are put in name order; drag them to rearrange.
+
+- **Picture**: the first photo's shape or 1:1, 4:3, 16:9, 4:5 or 9:16, at 480, 720 or 1080 px on the longer side. Photos either fill the picture or fit inside it over a background colour.
+- Every style has a time each photo is shown for and a time for the change to the next, in seconds. The last photo leads back into the first, so the result loops without a jump. Animations can run up to 60 seconds.
+
+### Styles
+
+- **Fade**: one photo dissolves into the next. With a fade of 0 it is a plain cut, which suits stop-motion.
+- **Wipe**: the next photo sweeps across the one before, from any side, with a soft or hard edge.
+- **Slide**: the next photo pushes the one before out of the picture, in any direction.
+- **Zoom**: each photo drifts slowly closer or further away while it is shown, or the photos take turns. A single photo moves in and back out.
+- **Checkerboard**: the picture is cut into a grid of up to 16 by 16 squares, and only some are visible at a time.
+
+### Checkerboard
+
+- Set how long squares stay, how long they take to fade in and out (0 for a hard cut), and how many show at once.
+- **Order**: Random (no square returns until all have been shown, with Shuffle again for a different draw), In order, Alternate (every other square, then the ones in between), or Pick yourself.
+- **Pick yourself** lists the steps of the animation. Click or drag across the picture to choose each step's squares; add, duplicate and delete steps, and choose which photo a step shows.
+- **Hidden squares** show the background colour, the next photo, or a share of all the other photos. With either photo choice the picture is always full, with two or more photos on screen at once and no fill.
+- With several photos, the next one comes in after all squares have been shown, or on every step.
+- **Squares stay until the photo is complete** builds the photo up piece by piece. **Gap** separates the squares, and **Hidden part** lets the rest of the photo show through the colour fill faintly.
+
+**Continue to GIF settings** opens the animation in the GIFs tab like a video, with crop, captions, filters and size targeting. **Back to photo animation** returns to change it.
 
 ## Photo filters
 
@@ -143,7 +155,7 @@ Arrange videos, pictures and sounds on a timeline and export an MP4 with sound.
 | `morph.js` | The Morph loop: measures movement between the end and start and builds the in-between frames |
 | `server.js` | The server: uploads, analysis, loop finding, motion following and GIF encoding through ffmpeg and gifski |
 | `public/app.js` | GIFs tab |
-| `public/seq.js` | Photos to GIF: slideshow and checkerboard animation |
+| `public/seq.js` | Photo animation tab |
 | `public/gifx.js` | Filters on video |
 | `public/stickers.js` | Text and stickers on still pictures, shared by the two photo tabs |
 | `public/filters.js` | Photo filters tab |

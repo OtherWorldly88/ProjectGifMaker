@@ -372,4 +372,5 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn, body:
 #sqStepsBox { margin-top: 4px; }
 #sqStepPhoto { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; color: var(--text); font: inherit; }
 #seq .create { margin-top: 18px; }
+#sqDirs button { font-size: 15px; line-height: 1.2; }
 #seq.busy .left, #seq.busy .panel > :not(.create) { pointer-events: none; opacity: .6; }

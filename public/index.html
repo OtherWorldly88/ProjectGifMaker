@@ -10,10 +10,10 @@
 <header>
   <h1>GIF Maker</h1>
   <nav class="tabs" id="tabs">
-    <button data-tab="gif" class="on">GIFs</button><button data-tab="photos">Photo filters</button><button data-tab="edit">Collage &amp; crop</button><button data-tab="video">Video editor</button>
+    <button data-tab="gif" class="on">GIFs</button><button data-tab="anim">Photo animation</button><button data-tab="photos">Photo filters</button><button data-tab="edit">Collage &amp; crop</button><button data-tab="video">Video editor</button>
   </nav>
   <span id="fileInfo" class="file-info"></span>
-  <button id="seqBack" class="ghost" hidden title="Go back to change the photos or their animation">Back to photos</button>
+  <button id="seqBack" class="ghost" hidden title="Go back to the Photo animation tab to change the photos or how they move">Back to photo animation</button>
   <button id="newBtn" class="ghost" hidden>Open another file</button>
 </header>
 
@@ -21,101 +21,15 @@
  <div id="tabGif">
   <section id="drop" class="drop">
     <div class="drop-inner">
-      <h2>Drop a video, a GIF or photos here</h2>
+      <h2>Drop a video or GIF here</h2>
       <p>or</p>
-      <label class="btn primary">Choose files<input type="file" id="file" accept="video/*,image/*,.mkv,.mov,.avi,.webm,.ts" multiple hidden></label>
-      <p class="hint">Pick a moment, set a size budget, and get the best-looking GIF that fits.<br>Several photos become a slideshow or a checkerboard animation.</p>
+      <label class="btn primary">Choose a file<input type="file" id="file" accept="video/*,image/*,.mkv,.mov,.avi,.webm,.ts" multiple hidden></label>
+      <p class="hint">Pick a moment, set a size budget, and get the best-looking GIF that fits.<br>Still photos open in the Photo animation tab.</p>
       <div id="uploadBox" hidden>
         <div class="bar"><i id="uploadBar"></i></div>
         <p id="uploadMsg" class="hint"></p>
       </div>
       <p id="dropErr" class="error" hidden></p>
-    </div>
-  </section>
-
-  <section id="seq" class="work" hidden>
-    <div class="left">
-      <div class="pf-stage"><canvas id="sqCanvas"></canvas></div>
-      <div class="transport">
-        <button id="sqPlay" class="btn">Pause</button>
-        <span id="sqClock" class="clock"></span>
-        <span class="spacer"></span>
-        <span id="sqInfo" class="tool-info"></span>
-      </div>
-      <div id="sqStepsBox" hidden>
-        <div class="panel-head">Steps</div>
-        <div class="pf-strip" id="sqSteps"></div>
-        <div class="toolrow">
-          <button id="sqStepAdd" class="ghost" title="Adds an empty step after this one">+ Step</button>
-          <button id="sqStepDup" class="ghost">Duplicate</button>
-          <button id="sqStepDel" class="ghost">Delete</button>
-          <button id="sqStepAll" class="ghost" title="Shows every square in this step">All squares</button>
-          <button id="sqStepNone" class="ghost" title="Hides every square in this step">No squares</button>
-          <label class="tool-info" id="sqStepPhotoBox">Photo <select id="sqStepPhoto"></select></label>
-        </div>
-        <p class="hint">Pick a step, then click or drag across the picture to choose which squares it shows.</p>
-      </div>
-      <div class="panel-head" style="margin-top:16px">Photos</div>
-      <div class="pf-strip" id="sqStrip"></div>
-      <p id="sqMsg" class="hint"></p>
-    </div>
-
-    <div class="right">
-      <div class="panel">
-        <div class="panel-head">Picture</div>
-        <div class="sq-rows">
-          <div class="toolrow"><span class="tool-label">Shape</span><div class="chips" id="sqShapes"></div></div>
-          <div class="toolrow"><span class="tool-label">Size</span><div class="chips" id="sqSizes"></div><span class="tool-info" id="sqDims"></span></div>
-          <div class="toolrow"><span class="tool-label">Photos</span>
-            <div class="chips" id="sqFits">
-              <button data-fit="fill" title="Each photo fills the picture; what does not fit is cut off">Fill</button><button data-fit="fit" title="The whole photo is shown, with the background colour around it">Fit</button>
-            </div>
-          </div>
-          <div class="toolrow"><span class="tool-label">Background</span><div class="swatches"><input type="color" id="sqBg" value="#000000"></div><span class="tool-info">shown where no photo is</span></div>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">Animation</div>
-        <div class="sq-rows">
-          <div class="toolrow"><span class="tool-label">Style</span>
-            <div class="chips" id="sqStyles">
-              <button data-style="slides" title="One photo after another">Slideshow</button><button data-style="checker" title="The picture is cut into squares that appear and disappear">Checkerboard</button>
-            </div>
-          </div>
-          <div class="toolrow"><span class="tool-label" id="sqHoldLabel">Show each for</span><input type="number" id="sqHold" class="sq-num" min="0" max="30" step="0.05"> <span class="tool-info">seconds</span></div>
-          <div class="toolrow"><span class="tool-label">Fade</span><input type="number" id="sqFade" class="sq-num" min="0" max="10" step="0.05"> <span class="tool-info">seconds, 0 for none</span></div>
-        </div>
-        <div id="sqChecker" hidden>
-          <div class="pf-slider"><span>Across</span><input type="range" id="sqCols" min="1" max="16"><output id="sqColsOut"></output></div>
-          <div class="pf-slider"><span>Down</span><input type="range" id="sqRows" min="1" max="16"><output id="sqRowsOut"></output></div>
-          <div class="sq-rows" style="margin-top:12px">
-            <div class="toolrow"><span class="tool-label">Order</span>
-              <div class="chips" id="sqOrders">
-                <button data-order="random" title="Squares are picked at random; none comes back until all have been shown">Random</button><button data-order="rows" title="Left to right, top to bottom">In order</button><button data-order="checker" title="Every other square, then the ones in between">Alternate</button><button data-order="custom" title="Choose the squares of every step yourself">Pick yourself</button>
-              </div>
-            </div>
-            <div class="toolrow" id="sqShuffleRow"><span class="tool-label"></span><button id="sqShuffle" class="ghost" title="Picks a different random order">Shuffle again</button></div>
-          </div>
-          <div class="pf-slider" id="sqCountRow"><span>At a time</span><input type="range" id="sqCount" min="1" max="16"><output id="sqCountOut"></output></div>
-          <div class="pf-slider"><span>Gap</span><input type="range" id="sqGap" min="0" max="40"><output id="sqGapOut"></output></div>
-          <div class="pf-slider" title="How much of the photo shows through where a square is hidden"><span>Hidden part</span><input type="range" id="sqGhost" min="0" max="80" step="5"><output id="sqGhostOut"></output></div>
-          <div class="sq-rows" style="margin-top:12px">
-            <label class="check" id="sqStayRow" title="Squares stay once they have appeared, so the photo builds up piece by piece, then clears"><input type="checkbox" id="sqStay"> Squares stay until the photo is complete</label>
-            <div class="toolrow" id="sqSwapRow"><span class="tool-label">Next photo</span>
-              <div class="chips" id="sqSwaps">
-                <button data-swap="round" title="A photo keeps going until all its squares have been shown">After all squares</button><button data-swap="step" title="Every new set of squares comes from the next photo">Every step</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="create">
-          <button id="sqMake" class="btn primary">Continue to GIF settings</button>
-          <div class="bar" id="sqBarBox" hidden><i id="sqBar"></i></div>
-          <div class="sum" id="sqSum"></div>
-          <p id="sqErr" class="error" hidden></p>
-        </div>
-      </div>
     </div>
   </section>
 
@@ -323,6 +237,130 @@
   </section>
 
   <section id="results" class="results"></section>
+ </div>
+
+ <div id="tabAnim" hidden>
+  <section id="sqDrop" class="drop">
+    <div class="drop-inner">
+      <h2>Drop photos here</h2>
+      <p>or</p>
+      <label class="btn primary">Choose photos<input type="file" id="sqFile" accept="image/*" multiple hidden></label>
+      <p class="hint">Turn one photo or many into an animation: fade, wipe, slide, zoom or checkerboard.<br>Then carry it to the GIFs tab to make a GIF that fits your size budget.</p>
+      <p id="sqDropMsg" class="hint" hidden></p>
+    </div>
+  </section>
+
+  <section id="seq" class="work" hidden>
+    <div class="left">
+      <div class="pf-stage"><canvas id="sqCanvas"></canvas></div>
+      <div class="transport">
+        <button id="sqPlay" class="btn">Pause</button>
+        <span id="sqClock" class="clock"></span>
+        <span class="spacer"></span>
+        <span id="sqInfo" class="tool-info"></span>
+      </div>
+      <div id="sqStepsBox" hidden>
+        <div class="panel-head">Steps</div>
+        <div class="pf-strip" id="sqSteps"></div>
+        <div class="toolrow">
+          <button id="sqStepAdd" class="ghost" title="Adds an empty step after this one">+ Step</button>
+          <button id="sqStepDup" class="ghost">Duplicate</button>
+          <button id="sqStepDel" class="ghost">Delete</button>
+          <button id="sqStepAll" class="ghost" title="Shows every square in this step">All squares</button>
+          <button id="sqStepNone" class="ghost" title="Hides every square in this step">No squares</button>
+          <label class="tool-info" id="sqStepPhotoBox">Photo <select id="sqStepPhoto"></select></label>
+        </div>
+        <p class="hint">Pick a step, then click or drag across the picture to choose which squares it shows.</p>
+      </div>
+      <div class="transport" style="margin-bottom:6px">
+        <span class="panel-head" style="margin:0">Photos</span>
+        <span class="tool-info">drag to rearrange</span>
+        <span class="spacer"></span>
+        <button id="sqClear" class="ghost">Start over</button>
+      </div>
+      <div class="pf-strip" id="sqStrip"></div>
+      <p id="sqMsg" class="hint"></p>
+    </div>
+
+    <div class="right">
+      <div class="panel">
+        <div class="panel-head">Picture</div>
+        <div class="sq-rows">
+          <div class="toolrow"><span class="tool-label">Shape</span><div class="chips" id="sqShapes"></div></div>
+          <div class="toolrow"><span class="tool-label">Size</span><div class="chips" id="sqSizes"></div><span class="tool-info" id="sqDims"></span></div>
+          <div class="toolrow"><span class="tool-label">Photos</span>
+            <div class="chips" id="sqFits">
+              <button data-fit="fill" title="Each photo fills the picture; what does not fit is cut off">Fill</button><button data-fit="fit" title="The whole photo is shown, with the background colour around it">Fit</button>
+            </div>
+          </div>
+          <div class="toolrow"><span class="tool-label">Background</span><div class="swatches"><input type="color" id="sqBg" value="#000000"></div><span class="tool-info">shown where no photo is</span></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">Animation</div>
+        <div class="sq-rows">
+          <div class="toolrow"><span class="tool-label">Style</span>
+            <div class="chips" id="sqStyles">
+              <button data-style="slides" title="One photo dissolves into the next">Fade</button><button data-style="wipe" title="The next photo sweeps across the one before">Wipe</button><button data-style="slide" title="The next photo pushes the one before out of the picture">Slide</button><button data-style="zoom" title="Each photo drifts slowly closer or further away while it is shown">Zoom</button><button data-style="checker" title="The picture is cut into squares that appear and disappear">Checkerboard</button>
+            </div>
+          </div>
+          <div class="toolrow"><span class="tool-label" id="sqHoldLabel">Show each for</span><input type="number" id="sqHold" class="sq-num" min="0" max="30" step="0.05"> <span class="tool-info">seconds</span></div>
+          <div class="toolrow"><span class="tool-label" id="sqFadeLabel">Fade</span><input type="number" id="sqFade" class="sq-num" min="0" max="10" step="0.05"> <span class="tool-info">seconds, 0 for none</span></div>
+        </div>
+        <div id="sqMove" class="sq-rows" style="margin-top:10px" hidden>
+          <div class="toolrow" id="sqDirRow"><span class="tool-label">Direction</span>
+            <div class="chips" id="sqDirs">
+              <button data-dir="r" title="Left to right">→</button><button data-dir="l" title="Right to left">←</button><button data-dir="d" title="Top to bottom">↓</button><button data-dir="u" title="Bottom to top">↑</button>
+            </div>
+          </div>
+          <div class="toolrow" id="sqZoomRow"><span class="tool-label">Direction</span>
+            <div class="chips" id="sqZooms">
+              <button data-zoom="in">Closer</button><button data-zoom="out">Further</button><button data-zoom="both" title="One photo moves closer, the next further away">Take turns</button>
+            </div>
+          </div>
+        </div>
+        <div class="pf-slider" id="sqSoftRow" hidden><span>Soft edge</span><input type="range" id="sqSoft" min="0" max="50" step="5"><output id="sqSoftOut"></output></div>
+        <div class="pf-slider" id="sqAmountRow" hidden><span>Amount</span><input type="range" id="sqAmount" min="5" max="50" step="5"><output id="sqAmountOut"></output></div>
+        <div id="sqChecker" hidden>
+          <div class="pf-slider"><span>Across</span><input type="range" id="sqCols" min="1" max="16"><output id="sqColsOut"></output></div>
+          <div class="pf-slider"><span>Down</span><input type="range" id="sqRows" min="1" max="16"><output id="sqRowsOut"></output></div>
+          <div class="sq-rows" style="margin-top:12px">
+            <div class="toolrow"><span class="tool-label">Order</span>
+              <div class="chips" id="sqOrders">
+                <button data-order="random" title="Squares are picked at random; none comes back until all have been shown">Random</button><button data-order="rows" title="Left to right, top to bottom">In order</button><button data-order="checker" title="Every other square, then the ones in between">Alternate</button><button data-order="custom" title="Choose the squares of every step yourself">Pick yourself</button>
+              </div>
+            </div>
+            <div class="toolrow" id="sqShuffleRow"><span class="tool-label"></span><button id="sqShuffle" class="ghost" title="Picks a different random order">Shuffle again</button></div>
+          </div>
+          <div class="pf-slider" id="sqCountRow"><span>At a time</span><input type="range" id="sqCount" min="1" max="16"><output id="sqCountOut"></output></div>
+          <div class="pf-slider"><span>Gap</span><input type="range" id="sqGap" min="0" max="40"><output id="sqGapOut"></output></div>
+          <div class="sq-rows" id="sqBehindRow" style="margin-top:12px">
+            <div class="toolrow"><span class="tool-label">Hidden squares</span>
+              <div class="chips" id="sqBehinds">
+                <button data-behind="color" title="Hidden squares show the background colour">Colour</button><button data-behind="next" title="Hidden squares show the next photo, so the picture is always full">Next photo</button><button data-behind="mix" title="Hidden squares are shared out between all the other photos">Other photos</button>
+              </div>
+            </div>
+          </div>
+          <div class="pf-slider" id="sqGhostRow" title="How much of the photo shows through where a square is hidden"><span>Hidden part</span><input type="range" id="sqGhost" min="0" max="80" step="5"><output id="sqGhostOut"></output></div>
+          <div class="sq-rows" style="margin-top:12px">
+            <label class="check" id="sqStayRow" title="Squares stay once they have appeared, so the photo builds up piece by piece, then clears"><input type="checkbox" id="sqStay"> Squares stay until the photo is complete</label>
+            <div class="toolrow" id="sqSwapRow"><span class="tool-label">Next photo</span>
+              <div class="chips" id="sqSwaps">
+                <button data-swap="round" title="A photo keeps going until all its squares have been shown">After all squares</button><button data-swap="step" title="Every new set of squares comes from the next photo">Every step</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="create">
+          <button id="sqMake" class="btn primary">Continue to GIF settings</button>
+          <div class="bar" id="sqBarBox" hidden><i id="sqBar"></i></div>
+          <div class="sum" id="sqSum"></div>
+          <p id="sqErr" class="error" hidden></p>
+        </div>
+      </div>
+    </div>
+  </section>
  </div>
 
  <div id="tabPhotos" hidden>

@@ -1179,113 +1179,126 @@ async function renderEdit(job, p) {
   return { url: `/out/${id}.mp4`, id, name: video.name, info, size: (await fsp.stat(file)).size, encoders: Object.keys(ENCODERS), playUrl: `/source/${id}` };
 }
 
-// ---------- photo sequences ----------
-// The GIFs tab can start from still photos instead of a video. The browser draws one finished picture
-// per step of the animation (a slide, or a set of checkerboard squares) and sends them as PNGs; here
-// they become a working video: each picture is held, then dissolved into the next, and the last one
-// dissolves back into the first so the clip loops. From then on it is a video like any other upload.
+// ---------- photo animations ----------
+// The Photo animation tab draws its animation in the browser and sends it here as a run of pictures,
+// each with how many frames it is held for and how many it then takes to dissolve into the next one.
+// The last picture dissolves back into the first, so the clip loops. The pictures arrive as raw pixels,
+// one request each, and go straight into the encoder; the result is a working video like any upload.
 
 const SEQ_FPS = 30;
+const seqs = new Map();
 
-function parseSequence(body) {
-  const num = (v, lo, hi, what) => {
-    v = Number(v);
-    if (!Number.isFinite(v) || v < lo || v > hi) throw httpError(400, `Bad photo animation settings (${what})`);
+function seqStart(body) {
+  const num = (v, what) => {
+    v = Math.round(Number(v));
+    if (!(v >= 16 && v <= 1920) || v % 2) throw httpError(400, `Bad photo animation settings (${what})`);
     return v;
   };
-  const q = { w: Math.round(num(body.w, 16, 1920, 'width')), h: Math.round(num(body.h, 16, 1920, 'height')),
-    holdF: Math.round(num(body.hold, 0, 60, 'time shown') * SEQ_FPS), fadeF: Math.round(num(body.fade, 0, 30, 'fade') * SEQ_FPS) };
-  if (!Array.isArray(body.steps) || !body.steps.length) throw httpError(400, 'There are no photos to animate yet.');
-  if (body.steps.length > 300) throw httpError(400, 'That is too many steps — 300 at most.');
-  q.steps = body.steps.map((name) => {
-    const file = path.join(WORK, `${name}.png`);
-    if (!/^ov-[a-f0-9]{16}$/.test(name) || !fs.existsSync(file)) throw httpError(400, 'A picture of the animation was not found — please try again.');
-    return file;
-  });
-  if (q.steps.length === 1) { q.fadeF = 0; q.holdF = Math.max(q.holdF, SEQ_FPS); }
-  if (q.holdF + q.fadeF < 1) throw httpError(400, 'Each step needs to last at least one frame.');
-  q.total = q.steps.length * (q.holdF + q.fadeF);
-  if (q.total / SEQ_FPS > MAX_CLIP + 0.01) throw httpError(400, `The animation would run longer than ${MAX_CLIP} seconds. Use shorter times or fewer steps.`);
-  if (q.total < 15) throw httpError(400, 'The animation is too short — it needs to run for at least half a second.');
-  return q;
-}
-
-async function buildSequence(job, q) {
-  const { w, h, holdF, fadeF } = q, n = q.steps.length, size = w * h * 3;
+  const w = num(body.w, 'width'), h = num(body.h, 'height');
+  for (const old of seqs.values()) seqDrop(old); // one at a time: a new one replaces whatever was left unfinished
   const id = newId(), file = path.join(UPLOADS, id + '.mp4');
-  const decoded = new Map();
-  const picture = (i) => {
-    i %= n;
-    if (!decoded.has(i)) {
-      const p = run('ffmpeg', ['-v', 'error', '-i', q.steps[i], '-frames:v', '1', '-vf', `scale=${w}:${h}:flags=bicubic`,
-        '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { job, collect: true }).then(({ stdout }) => {
-        if (stdout.length !== size) throw new Error('A picture of the animation could not be read.');
-        return stdout;
-      });
-      p.catch(() => {}); // read ahead of time; the failure is reported where the picture is used
-      decoded.set(i, p);
-    }
-    return decoded.get(i);
-  };
-
-  if (job.cancelled) throw new Error('cancelled');
-  const enc = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${w}x${h}`, '-r', String(SEQ_FPS), '-i', 'pipe:0',
+  const enc = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${w}x${h}`, '-r', String(SEQ_FPS), '-i', 'pipe:0',
     '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv444p',
     '-c:v', 'libx264', '-crf', '6', '-preset', 'veryfast', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
     '-an', '-movflags', '+faststart', file], { windowsHide: true });
-  job.children.add(enc);
-  let err = '';
-  enc.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+  const q = { id, file, enc, w, h, size: w * h * 4, name: (typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Photos').slice(0, 200),
+    first: null, prev: null, frames: 0, err: '', mix: null, chain: Promise.resolve(), timer: null };
+  enc.stderr.on('data', (d) => { q.err = (q.err + d).slice(-2000); });
   enc.stdin.on('error', () => {}); // the encoder exiting early surfaces through its exit code
-  const closed = new Promise((resolve) => {
+  q.closed = new Promise((resolve) => {
     enc.on('error', () => resolve(1));
     enc.on('close', resolve);
   });
-  const fail = () => new Error(job.cancelled ? 'cancelled' : `ffmpeg failed: ${err.trim().split(/\r?\n/).slice(-2).join(' | ') || 'could not write the clip'}`);
-  let written = 0;
-  const write = (buf) => new Promise((resolve, reject) => {
-    if (job.cancelled || enc.exitCode != null || enc.stdin.destroyed) return reject(fail());
-    enc.stdin.write(buf, (e) => {
-      job.progress = clamp(++written / q.total, 0, 0.98);
-      if (e) reject(fail()); else resolve();
-    });
+  seqs.set(id, q);
+  seqTouch(q);
+  return id;
+}
+
+// An animation that stops arriving is given up on.
+function seqTouch(q) {
+  clearTimeout(q.timer);
+  q.timer = setTimeout(() => seqDrop(q), 120e3);
+}
+
+function seqDrop(q) {
+  clearTimeout(q.timer);
+  if (!seqs.delete(q.id)) return;
+  q.enc.kill();
+  q.closed.then(() => rm(q.file));
+}
+
+function seqGet(id) {
+  const q = seqs.get(id);
+  if (!q) throw httpError(404, 'This animation is no longer being made — please try again.');
+  seqTouch(q);
+  return q;
+}
+
+// Requests for one animation are handled strictly in the order they arrive.
+function seqDo(q, fn) {
+  const p = q.chain.then(fn);
+  q.chain = p.catch(() => {});
+  return p.catch((e) => { seqDrop(q); throw e; });
+}
+
+function seqWrite(q, buf) {
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(new Error(`ffmpeg failed: ${q.err.trim().split(/\r?\n/).slice(-2).join(' | ') || 'could not write the clip'}`));
+    if (!seqs.has(q.id) || q.enc.exitCode != null || q.enc.stdin.destroyed) return fail();
+    q.frames++;
+    q.enc.stdin.write(buf, (e) => (e ? fail() : resolve()));
   });
+}
 
-  try {
-    const mix = Buffer.alloc(size);
-    for (let k = 0; k < n; k++) {
-      const a = await picture(k);
-      if (n > 1) picture(k + 2);
-      for (let f = 0; f < holdF; f++) await write(a);
-      if (fadeF) {
-        const b = await picture(k + 1);
-        for (let f = 0; f < fadeF; f++) {
-          // With no hold the dissolve has to arrive at the next picture itself; with one, the hold shows it.
-          const m = Math.round((f + 1) / (holdF ? fadeF + 1 : fadeF) * 256);
-          for (let i = 0; i < size; i++) mix[i] = a[i] + (((b[i] - a[i]) * m) >> 8);
-          await write(mix);
-        }
-      }
-      if (k > 0) decoded.delete(k); // the first is needed again at the end
-    }
-    enc.stdin.end();
-    if (await closed !== 0) throw fail();
-  } catch (e) {
-    enc.kill();
-    await closed;
-    await rm(file);
-    throw e;
-  } finally {
-    job.children.delete(enc);
-    for (const p of decoded.values()) await p.catch(() => {});
-    for (const f of new Set(q.steps)) await rm(f);
+// Holds picture `a`, then dissolves it into `b`.
+async function seqEmit(q, a, b) {
+  for (let f = 0; f < a.hold; f++) await seqWrite(q, a.buf);
+  if (!a.fade) return;
+  if (!q.mix) q.mix = Buffer.alloc(q.size);
+  const mix = q.mix, x = a.buf, y = b, size = q.size;
+  for (let f = 0; f < a.fade; f++) {
+    // With no hold the dissolve has to arrive at the next picture itself; with one, the hold shows it.
+    const m = Math.round((f + 1) / (a.hold ? a.fade + 1 : a.fade) * 256);
+    for (let i = 0; i < size; i++) mix[i] = x[i] + (((y[i] - x[i]) * m) >> 8);
+    await seqWrite(q, mix);
   }
+}
 
-  const info = { ...(await probe(file)), codec: 'photos' };
-  const video = { id, name: q.name, path: file, kind: 'video', hasAudio: false, info, converted: true };
-  videos.set(id, video);
-  await fsp.writeFile(path.join(UPLOADS, id + '.json'), JSON.stringify(video));
-  return { id, name: video.name, info, size: (await fsp.stat(file)).size, encoders: Object.keys(ENCODERS), playUrl: `/source/${id}` };
+async function seqFrame(req, q, url) {
+  const hold = Math.round(Number(url.searchParams.get('hold'))), fade = Math.round(Number(url.searchParams.get('fade')));
+  if (!(hold >= 0 && hold <= MAX_CLIP * SEQ_FPS) || !(fade >= 0 && fade <= MAX_CLIP * SEQ_FPS) || hold + fade < 1) throw httpError(400, 'Bad photo animation timing');
+  const chunks = [];
+  let n = 0;
+  for await (const c of req) {
+    n += c.length;
+    if (n > q.size) throw httpError(413, 'A picture of the animation is the wrong size');
+    chunks.push(c);
+  }
+  if (n !== q.size) throw httpError(400, 'A picture of the animation is the wrong size');
+  const buf = Buffer.concat(chunks);
+  return seqDo(q, async () => {
+    if (q.frames + hold + fade + (q.prev ? q.prev.hold + q.prev.fade : 0) > MAX_CLIP * SEQ_FPS + 1) throw httpError(400, `The animation would run longer than ${MAX_CLIP} seconds.`);
+    if (q.prev) await seqEmit(q, q.prev, buf);
+    else q.first = buf;
+    q.prev = { buf, hold, fade };
+  });
+}
+
+function seqEnd(q) {
+  return seqDo(q, async () => {
+    if (!q.prev) throw httpError(400, 'There are no photos to animate yet.');
+    await seqEmit(q, q.prev, q.first);
+    if (q.frames < SEQ_FPS / 2) throw httpError(400, 'The animation is too short — it needs to run for at least half a second.');
+    q.enc.stdin.end();
+    if (await q.closed !== 0) throw new Error(`ffmpeg failed: ${q.err.trim().split(/\r?\n/).slice(-2).join(' | ') || 'could not write the clip'}`);
+    clearTimeout(q.timer);
+    seqs.delete(q.id);
+    const info = { ...(await probe(q.file)), codec: 'photos' };
+    const video = { id: q.id, name: q.name, path: q.file, kind: 'video', hasAudio: false, info, converted: true };
+    videos.set(q.id, video);
+    await fsp.writeFile(path.join(UPLOADS, q.id + '.json'), JSON.stringify(video));
+    return { id: q.id, name: video.name, info, size: (await fsp.stat(q.file)).size, encoders: Object.keys(ENCODERS), playUrl: `/source/${q.id}` };
+  });
 }
 
 // ---------- http ----------
@@ -1395,12 +1408,17 @@ async function route(req, res) {
     return json(res, 200, { jobId: job.id });
   }
 
-  if (post && p === '/api/sequence') {
-    const body = await readJson(req);
-    const q = parseSequence(body);
-    q.name = (typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Photos').slice(0, 200);
-    const job = createJob('sequence', 'sequence', (j) => buildSequence(j, q));
-    return json(res, 200, { jobId: job.id });
+  if (post && p === '/api/sequence/start') return json(res, 200, { id: seqStart(await readJson(req)) });
+
+  if (post && (m = /^\/api\/sequence\/([a-f0-9]{16})\/(frame|end|cancel)$/.exec(p))) {
+    if (m[2] === 'cancel') {
+      if (seqs.has(m[1])) seqDrop(seqs.get(m[1]));
+      return json(res, 200, {});
+    }
+    const q = seqGet(m[1]);
+    if (m[2] === 'end') return json(res, 200, await seqEnd(q));
+    await seqFrame(req, q, url);
+    return json(res, 200, {});
   }
 
   if (post && p === '/api/overlay') {

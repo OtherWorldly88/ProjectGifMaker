@@ -2074,14 +2074,16 @@ function renderResults() {
 // ---------- drop zone ----------
 
 const drop = $('#drop');
-// Still photos go to the photo animation (seq.js); a video or a GIF opens on its own.
+// Still photos go to the Photo animation tab (seq.js); a video or a GIF opens here.
 const isStillPhoto = (f) => !/\.gif$/i.test(f.name) && f.type !== 'image/gif' && (/^image\//.test(f.type) || /\.(jpe?g|png|webp|bmp|avif)$/i.test(f.name));
 function openFiles(list) {
   const files = [...(list || [])];
   if (!files.length || S.encoding) return;
   const photos = files.filter(isStillPhoto);
-  if (photos.length) return window.seqAdd(photos);
-  if (!$('#seq').hidden) return; // photos are being arranged; a video dropped there by mistake should not throw them away
+  if (photos.length) {
+    window.setTab('anim');
+    return window.seqAdd(photos);
+  }
   resetToDrop();
   upload(files[0]);
 }
@@ -2104,7 +2106,6 @@ function resetToDrop() {
   clearTimeout(analysisTimer);
   S.video = null; S.info = null; S.model = null; S.stale = false; S.analyzing = false;
   $('#work').hidden = true;
-  $('#seq').hidden = true;
   $('#seqBack').hidden = true;
   $('#drop').hidden = false;
   $('#newBtn').hidden = true;
