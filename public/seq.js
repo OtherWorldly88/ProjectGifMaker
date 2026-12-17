@@ -700,17 +700,17 @@ async function addPhotos(list) {
     let bmp;
     try { bmp = await createImageBitmap(files[i]); } catch { failed.push(files[i].name); continue; }
     // Kept no larger than the animation can use; a long list is kept smaller still so it fits in memory.
-    const k = Math.min(1, (Q.photos.length > 80 ? 800 : 1280) / Math.max(bmp.width, bmp.height));
-    if (k < 1) {
-      const small = await createImageBitmap(bmp, { resizeWidth: Math.round(bmp.width * k), resizeHeight: Math.round(bmp.height * k), resizeQuality: 'high' });
-      bmp.close();
-      bmp = small;
-    }
-    const tk = Math.min(1, 160 / Math.max(bmp.width, bmp.height)), thumb = makeCanvas(Math.max(1, Math.round(bmp.width * tk)), Math.max(1, Math.round(bmp.height * tk)));
-    const tx = thumb.getContext('2d');
-    tx.imageSmoothingQuality = 'high';
-    tx.drawImage(bmp, 0, 0, thumb.width, thumb.height);
-    Q.photos.push({ id: Q.nextId++, name: files[i].name, w: bmp.width, h: bmp.height, bmp, thumb });
+    // The copy is drawn by hand: asking the browser to resize the bitmap itself came back the wrong shape in some browsers.
+    const copy = (side) => {
+      const k = Math.min(1, side / Math.max(bmp.width, bmp.height));
+      const c = makeCanvas(Math.max(1, Math.round(bmp.width * k)), Math.max(1, Math.round(bmp.height * k))), cx = c.getContext('2d');
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(bmp, 0, 0, c.width, c.height);
+      return c;
+    };
+    const pic = copy(Q.photos.length > 80 ? 800 : 1280), thumb = copy(160);
+    bmp.close();
+    Q.photos.push({ id: Q.nextId++, name: files[i].name, w: pic.width, h: pic.height, bmp: pic, thumb });
   }
   Q.busy = false;
   say([failed.length ? `Could not open ${failed.length === 1 ? failed[0] : failed.length + ' files'} — this browser can't read that format (HEIC photos need converting to JPEG first).` : '',
@@ -730,7 +730,7 @@ window.seqAdd = addPhotos;
 
 function clearPhotos() {
   if (Q.building) return;
-  for (const p of Q.photos) p.bmp.close();
+  for (const p of Q.photos) p.bmp.width = p.bmp.height = 0; // lets go of the picture's memory
   Q.photos = [];
   Q.custom = [];
   Q.customGrid = '';
@@ -750,7 +750,7 @@ $('#sqStrip').addEventListener('change', (e) => { if (e.target.id === 'sqMore') 
 $('#sqStrip').addEventListener('click', (e) => {
   if (e.target.dataset.x == null || Q.building) return;
   const [gone] = Q.photos.splice(Number(e.target.dataset.x), 1);
-  gone.bmp.close();
+  gone.bmp.width = gone.bmp.height = 0;
   if (!Q.photos.length) return clearPhotos();
   renderStrip();
   changed();
