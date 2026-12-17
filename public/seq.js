@@ -1,6 +1,8 @@
 'use strict';
 // Photo animation tab: still photos are put in order and turned into an animation — a fade, wipe, slide
 // or slow zoom from one photo to the next, or a checkerboard whose squares appear and disappear. The
+// Other styles take the photo to pieces on the way: tiles that flip, scatter or swap places, sliding
+// strips, blocks, dots and a glitch. The
 // preview is drawn in the browser. Whatever the style, the animation is a run of pictures, each held for
 // some frames and then dissolved into the next over some more; the last leads back into the first so the
 // result loops. To carry on, the pictures go to the server one by one with their timing, and it makes the
@@ -17,8 +19,10 @@ const Q = {
   photos: [], nextId: 1,
   shape: 0, size: 720, fit: 'fill', bg: '#000000',
   style: 'slides',
-  times: { slides: { hold: 1, fade: 0.5 }, wipe: { hold: 1.5, fade: 0.6 }, slide: { hold: 1.5, fade: 0.5 }, zoom: { hold: 2.5, fade: 0.8 }, checker: { hold: 0.6, fade: 0.4 } },
-  dir: 'r', soft: 15, zoom: 'in', amount: 15,
+  times: { slides: { hold: 1, fade: 0.5 }, wipe: { hold: 1.5, fade: 0.6 }, slide: { hold: 1.5, fade: 0.5 }, zoom: { hold: 2.5, fade: 0.8 }, checker: { hold: 0.6, fade: 0.4 },
+    flip: { hold: 1.5, fade: 1 }, scatter: { hold: 1.5, fade: 1.4 }, shuffle: { hold: 1.5, fade: 1.6 }, blinds: { hold: 1.5, fade: 0.8 },
+    pixel: { hold: 1.5, fade: 1 }, dots: { hold: 1.5, fade: 1.2 }, glitch: { hold: 1.5, fade: 0.6 } },
+  dir: 'r', soft: 15, zoom: 'in', amount: 15, strips: 8, dots: 14,
   cols: 4, rows: 4, rowsAuto: true, count: 4, order: 'random', seed: 1, stay: false, swap: 'round', gap: 0, ghost: 0, behind: 'color',
   custom: [], customGrid: '', sel: 0, // the steps picked by hand: { cells, photo } where photo is a photo's id, or 0 to take them in turn
   playing: true, t: 0, busy: false, building: false, progress: 0, error: '',
@@ -62,11 +66,11 @@ function drawPhoto(x, W, H, i, zoom = 1, small = false) {
   putPhoto(x, W, H, i, zoom, small);
 }
 
-let spare = null;
-function scratch(W, H) {
-  if (!spare) spare = makeCanvas(W, H);
-  if (spare.width !== W || spare.height !== H) { spare.width = W; spare.height = H; }
-  return spare;
+const spares = [];
+function scratch(W, H, k = 0) {
+  const c = spares[k] || (spares[k] = makeCanvas(W, H));
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  return c;
 }
 
 // Photo `b` sweeping across photo `a`; `p` runs from 0 to 1.
@@ -165,6 +169,195 @@ function drawKey(x, W, H, step, { small = false, plain = false } = {}) {
   squares(step.cells, step.photo);
 }
 
+// ---------- photos in pieces ----------
+// These take a whole picture of each photo and cut it up. `q` runs from 0 to 1 over the change from
+// photo `a` to photo `b`; with one photo they are the same, and the photo comes apart and back together.
+
+const plates = new Map();
+function plate(i, W, H) {
+  let c = plates.get(i);
+  if (!c || c.width !== W || c.height !== H) {
+    if (plates.size >= 4) plates.delete(plates.keys().next().value);
+    c = makeCanvas(W, H);
+    drawPhoto(c.getContext('2d'), W, H, i);
+    plates.set(i, c);
+  }
+  return c;
+}
+
+function wipeClean(x, W, H) {
+  x.globalAlpha = 1;
+  x.fillStyle = Q.bg;
+  x.fillRect(0, 0, W, H);
+}
+
+// The squares of the grid as [x, y, width, height].
+function tiles(W, H) {
+  const out = [];
+  for (let r = 0; r < Q.rows; r++) {
+    for (let c = 0; c < Q.cols; c++) {
+      const x0 = Math.round(c * W / Q.cols), y0 = Math.round(r * H / Q.rows);
+      out.push([x0, y0, Math.round((c + 1) * W / Q.cols) - x0, Math.round((r + 1) * H / Q.rows) - y0]);
+    }
+  }
+  return out;
+}
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// Tiles turn over one after another, with the next photo on their backs.
+function drawFlip(x, W, H, a, b, q) {
+  const A = plate(a, W, H), B = plate(b, W, H), [dx, dy] = DIRS[Q.dir];
+  wipeClean(x, W, H);
+  tiles(W, H).forEach(([tx, ty, tw, th], i) => {
+    let pos = dx ? (i % Q.cols + 0.5) / Q.cols : (Math.floor(i / Q.cols) + 0.5) / Q.rows;
+    if (dx + dy < 0) pos = 1 - pos;
+    const t = ease(clamp(q * 1.6 - pos * 0.6, 0, 1)), k = Math.abs(Math.cos(Math.PI * t));
+    if (k < 0.01) return;
+    const box = dx ? [tx + tw * (1 - k) / 2, ty, tw * k, th] : [tx, ty + th * (1 - k) / 2, tw, th * k];
+    x.drawImage(t < 0.5 ? A : B, tx, ty, tw, th, ...box);
+    if (k < 0.99) { // a tile seen edge-on is in shadow
+      x.fillStyle = `rgba(0,0,0,${((1 - k) * 0.45).toFixed(3)})`;
+      x.fillRect(...box);
+    }
+  });
+}
+
+// Tiles fly apart, then the next photo's fly in and settle.
+function drawScatter(x, W, H, a, b, q, parts) {
+  const out = q < 0.5, u = out ? q * 2 : q * 2 - 1, src = plate(out ? a : b, W, H), far = Math.hypot(W, H) * 0.6;
+  wipeClean(x, W, H);
+  tiles(W, H).forEach(([tx, ty, tw, th], i) => {
+    const m = parts[i], v = clamp((u - m.delay) / 0.7, 0, 1), t = out ? v * v : (1 - v) * (1 - v); // how far from home
+    if (t >= 1) return;
+    x.save();
+    x.globalAlpha = 1 - t * t;
+    x.translate(tx + tw / 2 + Math.cos(m.ang) * far * m.far * t, ty + th / 2 + Math.sin(m.ang) * far * m.far * t);
+    x.rotate(m.rot * t);
+    x.scale(1 - 0.4 * t, 1 - 0.4 * t);
+    x.drawImage(src, tx, ty, tw, th, -tw / 2, -th / 2, tw, th);
+    x.restore();
+  });
+  x.globalAlpha = 1;
+}
+
+// Tiles swap places until the photo is scrambled, turn into the next photo, and find their way home.
+function drawShuffle(x, W, H, a, b, q, perm) {
+  const T = tiles(W, H), w = ease(clamp(Math.min(q, 1 - q) / 0.4, 0, 1)), m = clamp((q - 0.4) / 0.2, 0, 1);
+  wipeClean(x, W, H);
+  const lay = (src, alpha) => {
+    x.globalAlpha = alpha;
+    T.forEach((r, i) => {
+      const d = T[perm[i]];
+      x.drawImage(src, r[0], r[1], r[2], r[3], lerp(r[0], d[0], w), lerp(r[1], d[1], w), lerp(r[2], d[2], w), lerp(r[3], d[3], w));
+    });
+  };
+  if (m < 1) lay(plate(a, W, H), 1);
+  if (m > 0) lay(plate(b, W, H), m);
+  x.globalAlpha = 1;
+}
+
+// Strips slide out to alternate sides, pushed by the next photo's.
+function drawBlinds(x, W, H, a, b, q) {
+  const A = plate(a, W, H), B = plate(b, W, H), [dx, dy] = DIRS[Q.dir], n = Q.strips;
+  wipeClean(x, W, H);
+  for (let k = 0; k < n; k++) {
+    const t = ease(clamp(q * 1.4 - k / n * 0.4, 0, 1)), sgn = (k % 2 ? -1 : 1) * (dx + dy);
+    if (dx) {
+      const y0 = Math.round(k * H / n), h = Math.round((k + 1) * H / n) - y0, off = Math.round(t * W) * sgn;
+      x.drawImage(A, 0, y0, W, h, off, y0, W, h);
+      x.drawImage(B, 0, y0, W, h, off - sgn * W, y0, W, h);
+    } else {
+      const x0 = Math.round(k * W / n), w = Math.round((k + 1) * W / n) - x0, off = Math.round(t * H) * sgn;
+      x.drawImage(A, x0, 0, w, H, x0, off, w, H);
+      x.drawImage(B, x0, 0, w, H, x0, off - sgn * H, w, H);
+    }
+  }
+}
+
+// The photo breaks into bigger and bigger blocks, becomes the next one, and sharpens again.
+function drawPixel(x, W, H, a, b, q) {
+  const block = 1 + Math.pow(1 - Math.abs(2 * q - 1), 1.5) * Q.amount / 100 * Math.min(W, H), m = clamp((q - 0.4) / 0.2, 0, 1);
+  const w = Math.max(1, Math.round(W / block)), h = Math.max(1, Math.round(H / block)), s = scratch(w, h, 1), sx = s.getContext('2d');
+  sx.imageSmoothingQuality = 'high';
+  x.imageSmoothingEnabled = false;
+  const lay = (src, alpha) => {
+    sx.drawImage(src, 0, 0, w, h);
+    x.globalAlpha = alpha;
+    x.drawImage(s, 0, 0, w, h, 0, 0, W, H);
+  };
+  if (m < 1) lay(plate(a, W, H), 1);
+  if (m > 0) lay(plate(b, W, H), m);
+  x.globalAlpha = 1;
+  x.imageSmoothingEnabled = true;
+}
+
+// The photo shrinks into a field of dots, and the next one grows out of them.
+function drawDots(x, W, H, a, b, q) {
+  const out = q < 0.5, u = out ? q * 2 : q * 2 - 1, cell = W / Q.dots, rows = Math.ceil(H / cell), full = cell * 0.72;
+  wipeClean(x, W, H);
+  x.save();
+  x.beginPath();
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < Q.dots; c++) {
+      const t = ease(clamp(u * 1.5 - (c / Q.dots + r / rows) / 2 * 0.5, 0, 1)), rad = full * (out ? 1 - t : t);
+      if (rad < 0.3) continue;
+      const cx = (c + 0.5) * cell, cy = (r + 0.5) * cell;
+      x.moveTo(cx + rad, cy);
+      x.arc(cx, cy, rad, 0, Math.PI * 2);
+    }
+  }
+  x.clip();
+  x.drawImage(plate(out ? a : b, W, H), 0, 0);
+  x.restore();
+}
+
+// Slices jump sideways and the colours come apart, as if the signal broke up between photos.
+function drawGlitch(x, W, H, a, b, q, seed) {
+  const A = plate(a, W, H), B = plate(b, W, H), rand = rng(seed + Math.round(q * 1e4)), g = Math.sin(Math.PI * q), amt = Q.amount / 100;
+  x.globalAlpha = 1;
+  x.drawImage(q < 0.5 ? A : B, 0, 0);
+  for (let k = Math.round(2 + g * 14); k > 0; k--) {
+    const h = Math.max(2, Math.round(H * (0.01 + rand() * 0.09))), y = Math.floor(rand() * (H - h));
+    x.drawImage(rand() < q ? B : A, 0, y, W, h, Math.round((rand() * 2 - 1) * g * amt * W * 1.5), y, W, h);
+  }
+  const shift = Math.round(g * amt * W * 0.15 * (0.5 + rand()));
+  if (shift < 1) return;
+  // Red goes one way and blue the other.
+  const whole = scratch(W, H, 0), one = scratch(W, H, 1), ox = one.getContext('2d');
+  whole.getContext('2d').drawImage(x.canvas, 0, 0);
+  x.fillStyle = '#000';
+  x.fillRect(0, 0, W, H);
+  x.globalCompositeOperation = 'lighter';
+  for (const [colour, dx] of [['#f00', -shift], ['#0f0', 0], ['#00f', shift]]) {
+    ox.globalCompositeOperation = 'source-over';
+    ox.drawImage(whole, 0, 0);
+    ox.globalCompositeOperation = 'multiply';
+    ox.fillStyle = colour;
+    ox.fillRect(0, 0, W, H);
+    x.drawImage(one, dx, 0);
+  }
+  ox.globalCompositeOperation = 'source-over';
+  x.globalCompositeOperation = 'source-over';
+}
+
+const MOVES = { wipe: drawWipe, slide: drawSlide, flip: drawFlip, scatter: drawScatter, shuffle: drawShuffle, blinds: drawBlinds, pixel: drawPixel, dots: drawDots, glitch: drawGlitch };
+const PLAIN = ['slides', 'wipe', 'slide']; // styles that need a second photo to do anything
+
+// What a style draws at random for the change that starts at photo `i`, the same every time it is drawn.
+function chance(i) {
+  const rand = rng(Q.seed * 31 + i * 977 + 5), cells = Q.cols * Q.rows;
+  if (Q.style === 'scatter') return Array.from({ length: cells }, () => ({ ang: rand() * Math.PI * 2, far: 0.6 + rand() * 0.8, rot: (rand() * 2 - 1) * 2.2, delay: rand() * 0.3 }));
+  if (Q.style === 'shuffle') {
+    const perm = Array.from({ length: cells }, (_, k) => k);
+    for (let k = cells - 1; k > 0; k--) {
+      const j = Math.floor(rand() * (k + 1));
+      [perm[k], perm[j]] = [perm[j], perm[k]];
+    }
+    return perm;
+  }
+  return Math.floor(rand() * 1e6);
+}
+
 // ---------- the pictures of each style ----------
 
 function rng(seed) {
@@ -257,18 +450,20 @@ function build() {
     return out;
   }
 
-  if (n === 1) return [{ hold: Math.max(hold, FPS), fade: 0, paint: still(0) }];
+  if (n === 1 && PLAIN.includes(Q.style)) return [{ hold: Math.max(hold, FPS), fade: 0, paint: still(0) }];
   if (Q.style === 'slides') return Q.photos.map((_, i) => ({ hold, fade, paint: still(i) }));
 
-  // Wipe and slide: each photo rests, then every frame of the move to the next is its own picture.
-  const move = Q.style === 'wipe' ? drawWipe : drawSlide, out = [];
+  // Every other style: each photo rests, then every frame of the change to the next is its own picture.
+  const move = MOVES[Q.style], smooth = Q.style === 'wipe' || Q.style === 'slide', out = [];
   for (let i = 0; i < n; i++) {
     if (hold) out.push({ hold, fade: 0, paint: still(i) });
+    const extra = chance(i);
     for (let j = 0; j < fade; j++) {
-      const p = ease((j + 1) / (fade + 1));
-      out.push({ hold: 1, fade: 0, paint: (x, W, H) => move(x, W, H, i, (i + 1) % n, p) });
+      const q = (j + 1) / (fade + 1), p = smooth ? ease(q) : q;
+      out.push({ hold: 1, fade: 0, paint: (x, W, H) => move(x, W, H, i, (i + 1) % n, p, extra) });
     }
   }
+  if (n === 1 && !fade) return [{ hold: Math.max(hold, FPS), fade: 0, paint: still(0) }];
   return out;
 }
 
@@ -371,7 +566,8 @@ function setNum(sel, v) {
 
 function render() {
   const n = Q.photos.length, { W, H } = dims(), checker = isChecker(), custom = isCustom(), cells = Q.cols * Q.rows;
-  const moves = Q.style === 'wipe' || Q.style === 'slide', zoom = Q.style === 'zoom';
+  const moves = Q.style in MOVES, zoom = Q.style === 'zoom';
+  const has = (...list) => list.includes(Q.style);
   $('#seq').classList.toggle('busy', Q.building);
 
   chips('#sqShapes', 'shape', Q.shape);
@@ -390,14 +586,18 @@ function render() {
   setNum('#sqHold', Q.times[Q.style].hold);
   setNum('#sqFade', Q.times[Q.style].fade);
 
-  $('#sqMove').hidden = !moves && !zoom;
-  $('#sqDirRow').hidden = !moves;
+  $('#sqDirRow').hidden = !has('wipe', 'slide', 'flip', 'blinds');
   $('#sqZoomRow').hidden = !zoom;
-  $('#sqSoftRow').hidden = Q.style !== 'wipe';
-  $('#sqAmountRow').hidden = !zoom;
+  $('#sqAgainRow').hidden = !has('scatter', 'shuffle', 'glitch');
+  $('#sqMove').hidden = $('#sqDirRow').hidden && $('#sqZoomRow').hidden && $('#sqAgainRow').hidden;
+  $('#sqSoftRow').hidden = !has('wipe');
+  $('#sqAmountRow').hidden = !has('zoom', 'pixel', 'glitch');
+  $('#sqStripsRow').hidden = !has('blinds');
+  $('#sqDotsRow').hidden = !has('dots');
+  $('#sqGridRow').hidden = !has('checker', 'flip', 'scatter', 'shuffle');
   $('#sqChecker').hidden = !checker;
   for (const [id, v, out] of [['#sqCols', Q.cols], ['#sqRows', Q.rows], ['#sqCount', Q.count], ['#sqGap', Q.gap, Q.gap ? String(Q.gap) : 'None'],
-    ['#sqGhost', Q.ghost, Q.ghost ? Q.ghost + '%' : 'None'], ['#sqSoft', Q.soft, Q.soft ? Q.soft + '%' : 'None'], ['#sqAmount', Q.amount, Q.amount + '%']]) {
+    ['#sqGhost', Q.ghost, Q.ghost ? Q.ghost + '%' : 'None'], ['#sqSoft', Q.soft, Q.soft ? Q.soft + '%' : 'None'], ['#sqAmount', Q.amount, Q.amount + '%'], ['#sqStrips', Q.strips], ['#sqDots', Q.dots]]) {
     if (id === '#sqCount') $(id).max = cells;
     $(id).value = v;
     $(id + 'Out').textContent = out || v;
@@ -479,6 +679,7 @@ function changed(fn) {
   Q.sel = clamp(Q.sel, 0, Math.max(0, ST.length - 1));
   Q.error = '';
   keys.clear();
+  plates.clear();
   dirty = true;
   render();
 }
@@ -536,6 +737,7 @@ function clearPhotos() {
   if (Q.order === 'custom') Q.order = 'random';
   layout();
   keys.clear();
+  plates.clear();
   $('#seq').hidden = true;
   $('#sqDrop').hidden = false;
   $('#sqDropMsg').hidden = true;
@@ -619,14 +821,14 @@ for (const [id, key, max] of [['#sqHold', 'hold', 30], ['#sqFade', 'fade', 10]])
   });
   $(id).addEventListener('blur', render); // show what was actually taken
 }
-for (const [id, key] of [['#sqCols', 'cols'], ['#sqRows', 'rows'], ['#sqCount', 'count'], ['#sqGap', 'gap'], ['#sqGhost', 'ghost'], ['#sqSoft', 'soft'], ['#sqAmount', 'amount']]) {
+for (const [id, key] of [['#sqCols', 'cols'], ['#sqRows', 'rows'], ['#sqCount', 'count'], ['#sqGap', 'gap'], ['#sqGhost', 'ghost'], ['#sqSoft', 'soft'], ['#sqAmount', 'amount'], ['#sqStrips', 'strips'], ['#sqDots', 'dots']]) {
   $(id).addEventListener('input', (e) => changed(() => {
     Q[key] = Number(e.target.value);
     if (key === 'rows') Q.rowsAuto = false;
   }));
 }
 $('#sqStay').addEventListener('change', (e) => changed(() => { Q.stay = e.target.checked; }));
-$('#sqShuffle').onclick = () => changed(() => { Q.seed = (Math.random() * 2 ** 31) | 0; Q.t = 0; });
+for (const id of ['#sqShuffle', '#sqAgain']) $(id).onclick = () => changed(() => { Q.seed = (Math.random() * 2 ** 31) | 0; Q.t = 0; });
 $('#sqPlay').onclick = () => {
   Q.playing = !Q.playing;
   if (Q.playing && isCustom()) Q.t = (AT[Q.sel] || 0) / FPS; // carry on from the step being looked at

@@ -245,7 +245,7 @@
       <h2>Drop photos here</h2>
       <p>or</p>
       <label class="btn primary">Choose photos<input type="file" id="sqFile" accept="image/*" multiple hidden></label>
-      <p class="hint">Turn one photo or many into an animation: fade, wipe, slide, zoom or checkerboard.<br>Then carry it to the GIFs tab to make a GIF that fits your size budget.</p>
+      <p class="hint">Turn one photo or many into an animation: checkerboard, flip, scatter, shuffle, blinds, dots, glitch and more.<br>Then carry it to the GIFs tab to make a GIF that fits your size budget.</p>
       <p id="sqDropMsg" class="hint" hidden></p>
     </div>
   </section>
@@ -302,7 +302,7 @@
         <div class="sq-rows">
           <div class="toolrow"><span class="tool-label">Style</span>
             <div class="chips" id="sqStyles">
-              <button data-style="slides" title="One photo dissolves into the next">Fade</button><button data-style="wipe" title="The next photo sweeps across the one before">Wipe</button><button data-style="slide" title="The next photo pushes the one before out of the picture">Slide</button><button data-style="zoom" title="Each photo drifts slowly closer or further away while it is shown">Zoom</button><button data-style="checker" title="The picture is cut into squares that appear and disappear">Checkerboard</button>
+              <button data-style="slides" title="One photo dissolves into the next">Fade</button><button data-style="wipe" title="The next photo sweeps across the one before">Wipe</button><button data-style="slide" title="The next photo pushes the one before out of the picture">Slide</button><button data-style="zoom" title="Each photo drifts slowly closer or further away while it is shown">Zoom</button><button data-style="checker" title="The picture is cut into squares that appear and disappear">Checkerboard</button><button data-style="flip" title="Tiles turn over one after another, with the next photo on their backs">Flip</button><button data-style="scatter" title="Tiles fly apart, and the next photo's fly in and settle">Scatter</button><button data-style="shuffle" title="Tiles swap places until the photo is scrambled, then sort themselves into the next one">Shuffle</button><button data-style="blinds" title="Strips slide out to alternate sides">Blinds</button><button data-style="pixel" title="The photo breaks into big blocks and sharpens into the next one">Pixelate</button><button data-style="dots" title="The photo shrinks into a field of dots, and the next one grows out of them">Dots</button><button data-style="glitch" title="Slices jump and the colours come apart between photos">Glitch</button>
             </div>
           </div>
           <div class="toolrow"><span class="tool-label" id="sqHoldLabel">Show each for</span><input type="number" id="sqHold" class="sq-num" min="0" max="30" step="0.05"> <span class="tool-info">seconds</span></div>
@@ -319,12 +319,17 @@
               <button data-zoom="in">Closer</button><button data-zoom="out">Further</button><button data-zoom="both" title="One photo moves closer, the next further away">Take turns</button>
             </div>
           </div>
+          <div class="toolrow" id="sqAgainRow"><span class="tool-label"></span><button id="sqAgain" class="ghost" title="Draws the random parts of the movement again">Shuffle again</button></div>
         </div>
         <div class="pf-slider" id="sqSoftRow" hidden><span>Soft edge</span><input type="range" id="sqSoft" min="0" max="50" step="5"><output id="sqSoftOut"></output></div>
         <div class="pf-slider" id="sqAmountRow" hidden><span>Amount</span><input type="range" id="sqAmount" min="5" max="50" step="5"><output id="sqAmountOut"></output></div>
-        <div id="sqChecker" hidden>
+        <div class="pf-slider" id="sqStripsRow" hidden><span>Strips</span><input type="range" id="sqStrips" min="2" max="24"><output id="sqStripsOut"></output></div>
+        <div class="pf-slider" id="sqDotsRow" hidden><span>Dots across</span><input type="range" id="sqDots" min="4" max="40"><output id="sqDotsOut"></output></div>
+        <div id="sqGridRow" hidden>
           <div class="pf-slider"><span>Across</span><input type="range" id="sqCols" min="1" max="16"><output id="sqColsOut"></output></div>
           <div class="pf-slider"><span>Down</span><input type="range" id="sqRows" min="1" max="16"><output id="sqRowsOut"></output></div>
+        </div>
+        <div id="sqChecker" hidden>
           <div class="sq-rows" style="margin-top:12px">
             <div class="toolrow"><span class="tool-label">Order</span>
               <div class="chips" id="sqOrders">

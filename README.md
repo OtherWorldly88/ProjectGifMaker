@@ -82,6 +82,15 @@ Drop one photo or many to turn them into an animation, then carry it to the GIFs
 - **Slide**: the next photo pushes the one before out of the picture, in any direction.
 - **Zoom**: each photo drifts slowly closer or further away while it is shown, or the photos take turns. A single photo moves in and back out.
 - **Checkerboard**: the picture is cut into a grid of up to 16 by 16 squares, and only some are visible at a time.
+- **Flip**: tiles turn over one after another, with the next photo on their backs.
+- **Scatter**: tiles fly apart, and the next photo's fly in and settle.
+- **Shuffle**: tiles swap places until the photo is scrambled, then sort themselves into the next one.
+- **Blinds**: strips slide out to alternate sides, pushed by the next photo's.
+- **Pixelate**: the photo breaks into big blocks and sharpens into the next one.
+- **Dots**: the photo shrinks into a field of dots, and the next one grows out of them.
+- **Glitch**: slices jump sideways and the colours come apart between photos.
+
+Flip, Scatter and Shuffle use the same grid as the checkerboard; Blinds has a strip count, Dots a dot count, and Pixelate and Glitch an amount. Scatter, Shuffle and Glitch have **Shuffle again** for a different random draw. All seven also work on a single photo, which comes apart and back together.
 
 ### Checkerboard
 
