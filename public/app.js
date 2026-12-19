@@ -944,6 +944,34 @@ function ruler(light, dark, edge) { // a flat ruler lying corner to corner, with
     <g font-family="Arial, sans-serif" font-weight="700" font-size="11" text-anchor="middle" fill="${edge}">${nums}</g>
     <path d="M-12 116 H212" stroke="#ffffff" stroke-opacity=".35" stroke-width="2"/></g></svg>`;
 }
+// Holiday greetings: a handwritten first word over big capitals, with a white and a dark outline so
+// they read on any picture. `extra` is the trimming drawn around the words.
+function greeting(top, bottom, fill, shade, edge, extra) {
+  const script = `x="200" y="98" text-anchor="middle" font-family="'Segoe Script', 'Brush Script MT', 'Lucida Handwriting', cursive" font-weight="700" font-size="76"`;
+  const caps = `x="200" y="196" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="700" letter-spacing="2" font-size="${Math.min(70, 340 / (0.74 * bottom.length)).toFixed(0)}"`;
+  const outline = (width, colour) => `fill="${colour}" stroke="${colour}" stroke-width="${width}" stroke-linejoin="round"`;
+  const words = (paint) => `<text ${script} ${paint}>${top}</text><text ${caps} ${paint}>${bottom}</text>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 240" width="800" height="480"><defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${fill}"/><stop offset="1" stop-color="${shade}"/></linearGradient></defs>
+    <g transform="rotate(-4 200 120)"><g transform="translate(4 6)" opacity=".3">${words(outline(18, '#000'))}</g>
+    ${words(outline(18, edge))}${words(outline(9, '#ffffff'))}${words('fill="url(#g)"')}${extra}</g></svg>`;
+}
+// Holly at both ends of the first line.
+const HOLLY = [[44, 62, 1], [356, 62, -1]].map(([x, y, flip]) => `<g transform="translate(${x} ${y}) scale(${flip} 1)" stroke="#06381a" stroke-width="2.5" stroke-linejoin="round">
+    <path d="M0 0 Q-6 -14 -20 -12 Q-22 -22 -34 -22 Q-30 -10 -38 -4 Q-26 0 -26 10 Q-14 4 0 0Z" fill="#1fa853"/>
+    <path d="M0 0 Q8 -16 2 -28 Q12 -30 14 -42 Q24 -34 34 -38 Q30 -26 38 -18 Q26 -14 24 -2 Q12 -6 0 0Z" fill="#17964a"/>
+    <circle cx="-4" cy="8" r="8" fill="#e11d2a"/><circle cx="10" cy="6" r="8" fill="#e11d2a"/><circle cx="3" cy="-4" r="8" fill="#ff3b3b"/>
+    <circle cx="0" cy="-7" r="2.2" fill="#ffffff" stroke="none"/></g>`).join('');
+// Fireworks and stars around the words.
+const SPARKS = [[46, 52, 30, '#ff4fa8'], [352, 44, 34, '#4dd2ff'], [364, 214, 22, '#ffe14d'], [34, 204, 20, '#c6f24e']].map(([x, y, r, colour]) => {
+  let rays = '';
+  for (let i = 0; i < 10; i++) {
+    const a = Math.PI * i / 5, r0 = r * 0.35, r1 = r * (i % 2 ? 0.75 : 1);
+    rays += `M${(x + Math.cos(a) * r0).toFixed(1)} ${(y + Math.sin(a) * r0).toFixed(1)}L${(x + Math.cos(a) * r1).toFixed(1)} ${(y + Math.sin(a) * r1).toFixed(1)}`;
+  }
+  return `<path d="${rays}" stroke="#1b2a6b" stroke-width="8" stroke-linecap="round" fill="none"/><path d="${rays}" stroke="${colour}" stroke-width="4" stroke-linecap="round" fill="none"/>`;
+}).join('') + [[104, 30, 1], [300, 104, 0.8], [96, 222, 0.7], [228, 22, 0.6]].map(([x, y, k]) =>
+  `<path transform="translate(${x} ${y}) scale(${k})" d="M0 -14Q2 -2 14 0Q2 2 0 14Q-2 2 -14 0Q-2 -2 0 -14Z" fill="#fff6c9" stroke="#1b2a6b" stroke-width="2.5" stroke-linejoin="round"/>`).join('');
 const DRAWN = {
   'Candy cane': candyCane('#e11d2a', '#8a1010'),
   'Candy cane (green)': candyCane('#17a34a', '#0c5c2a', '#e11d2a'),
@@ -1024,6 +1052,8 @@ const DRAWN = {
     <path d="M60 120 C70 80 96 50 126 44" fill="none" stroke="#ff6b74" stroke-width="6" stroke-linecap="round" opacity=".7"/>
     <rect x="14" y="130" width="172" height="42" rx="21" fill="#ffffff" stroke="#b9bccb" stroke-width="5"/>
     <circle cx="186" cy="112" r="19" fill="#ffffff" stroke="#b9bccb" stroke-width="5"/></svg>`,
+  'Merry Christmas': greeting('Merry', 'CHRISTMAS', '#ff4a4a', '#c4161f', '#0b5327', HOLLY),
+  'Happy New Year': greeting('Happy', 'NEW YEAR', '#ffe27a', '#f2a50c', '#1b2a6b', SPARKS),
   'Pom pom (red)': pomPom('#e11d2a', '#ffffff'),
   'Pom pom (blue)': pomPom('#1f5fd6', '#ffd23f'),
   'Pom pom (pink)': pomPom('#ff4fa8', '#ffffff'),
