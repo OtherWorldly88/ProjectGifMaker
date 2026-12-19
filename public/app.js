@@ -1051,7 +1051,7 @@ function comicBurst(word, text, burst, back) {
 }
 for (const [word, text, burst, back] of [
   ['KAPOW!', '#ffe14d', '#ff3b3b', '#ffffff'], ['POW!', '#ffffff', '#ff3b3b', '#ffe14d'], ['BAM!', '#ffe14d', '#2f6bff', '#ffffff'],
-  ['BOOM!', '#ff3b3b', '#ffe14d', '#ff8a1f'], ['ZAP!', '#ffe14d', '#8b3dff', '#4dd2ff'], ['WHAM!', '#ffffff', '#ff8a1f', '#ffe14d'],
+  ['KA!', '#ff3b3b', '#ffe14d', '#ff8a1f'], ['BOOM!', '#ff3b3b', '#ffe14d', '#ff8a1f'], ['ZAP!', '#ffe14d', '#8b3dff', '#4dd2ff'], ['WHAM!', '#ffffff', '#ff8a1f', '#ffe14d'],
   ['SMACK!', '#ff4fa8', '#ffe14d', '#ffffff'], ['SPLAT!', '#c6f24e', '#17a34a', '#ffffff'], ['CRASH!', '#ffffff', '#2f6bff', '#ff3b3b'],
   ['BANG!', '#ff8a1f', '#ffffff', '#ff3b3b'], ['WOW!', '#4dd2ff', '#ff4fa8', '#ffe14d'], ['OOF!', '#ffffff', '#555d6b', '#ffe14d'],
   ['OMG!', '#ffffff', '#ff4fa8', '#8b3dff'], ['OUCH!', '#ffe14d', '#ff3b3b', '#2f2f2f'],
