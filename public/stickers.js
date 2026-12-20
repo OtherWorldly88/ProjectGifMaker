@@ -15,7 +15,7 @@ const isDark = (hex) => {
 
 function itemBox(it, W, H) {
   const px = it.size * Math.min(W, H);
-  if (it.type === 'image') return { w: px * it.aspect, h: px, px };
+  if (it.type === 'image' || it.type === 'blur') return { w: px * it.aspect, h: px, px };
   mctx.font = fontOf(it, px);
   const lines = it.type === 'emoji' ? [it.text] : (it.text || ' ').split('\n');
   const tw = Math.max(px * 0.3, ...lines.map((l) => mctx.measureText(l).width));
@@ -49,8 +49,9 @@ const maskHandles = (b, it) => [['cl', -b.w / 2 + (it.cl || 0) * b.w, 0], ['cr',
   ['ct', 0, -b.h / 2 + (it.ct || 0) * b.h], ['cb', 0, b.h / 2 - (it.cb || 0) * b.h]];
 
 // `ghost` (while its mask is being set) leaves the hidden part faintly visible.
+// A lasso blur (type 'blur') has no picture of its own: it blurs whatever is already on the canvas inside its outline.
 function drawItem(ctx, it, W, H, ghost) {
-  if (ghost && masked(it)) {
+  if (ghost && masked(it) && it.type !== 'blur') {
     ctx.save();
     ctx.globalAlpha *= 0.25;
     drawItem(ctx, { ...it, cl: 0, ct: 0, cr: 0, cb: 0 }, W, H);
@@ -68,7 +69,10 @@ function drawItem(ctx, it, W, H, ghost) {
     ctx.rotate(-(it.mr || 0));
     ctx.clip();
   }
-  if (it.type === 'image') ctx.drawImage(it.img, -b.w / 2, -b.h / 2, b.w, b.h);
+  if (it.type === 'blur') {
+    const m = ctx.getTransform();
+    Lasso.blur(ctx, it.poly, b.w, b.h, Lasso.frac(it.blur) * Math.min(W, H) * Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)));
+  } else if (it.type === 'image') ctx.drawImage(it.img, -b.w / 2, -b.h / 2, b.w, b.h);
   else {
     const contrast = isDark(it.color || '#ffffff') ? '#ffffff' : '#000000';
     ctx.font = fontOf(it, b.px);
@@ -103,8 +107,16 @@ function rotSide(b, W, H, u = 1) {
   return x < m || y < m || x > W - m || y > H - m ? 1 : -1;
 }
 // With `mask` (the item whose mask is being set) the frame is the mask's box, with a handle on each side at the mask's edge, and nothing else.
-function drawFrame(ctx, b, W, H, u = 1, mask) {
+// `shape` is the outline of a lasso blur, drawn inside the frame so it can be told from the picture.
+function drawFrame(ctx, b, W, H, u = 1, mask, shape) {
   const hd = HANDLE * u, arm = ROT_ARM * u;
+  if (shape) {
+    ctx.save();
+    ctx.translate(b.cx, b.cy);
+    ctx.rotate(b.rot);
+    Lasso.outline(ctx, shape, b.w, b.h, u);
+    ctx.restore();
+  }
   if (mask) b = maskBox(b, mask);
   ctx.save();
   ctx.translate(b.cx, b.cy);

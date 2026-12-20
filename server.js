@@ -306,14 +306,15 @@ function applyTiming(o, body) {
 // Position of a caption/sticker along one axis as an ffmpeg expression (fraction of the frame).
 // A followed item is a chain of straight segments between evenly spaced points: each term adds one
 // segment's movement as the clock passes through it.
-function posExpr(v, axis) {
+// `t0` is when the path begins, for one that does not start with the clip (a blur in the video editor).
+function posExpr(v, axis, t0 = 0) {
   const k = axis === 'x' ? 0 : 1;
   if (!v.path) return (k ? v.y : v.x).toFixed(5);
-  const rate = (1 / v.path.dt).toFixed(5);
+  const rate = (1 / v.path.dt).toFixed(5), t = t0 ? `(t-${t0.toFixed(4)})` : 't';
   const terms = [];
   for (let i = 1; i < v.path.pts.length; i++) {
     const d = v.path.pts[i][k] - v.path.pts[i - 1][k];
-    if (Math.abs(d) >= 5e-6) terms.push(`${d < 0 ? '-' : '+'}${Math.abs(d).toFixed(5)}*clip(t*${rate}-${i - 1},0,1)`);
+    if (Math.abs(d) >= 5e-6) terms.push(`${d < 0 ? '-' : '+'}${Math.abs(d).toFixed(5)}*clip(${t}*${rate}-${i - 1},0,1)`);
   }
   // ffmpeg refuses expressions nested more than about a hundred deep, so the sum is built in groups.
   let e = v.path.pts[0][k].toFixed(5);
@@ -402,6 +403,16 @@ function loopGraph(chain, o, w, h) {
   let src = `[0:v]${chain}` + (m ? `,format=gbrp,trim=end_frame=${m.total - m.frames},setpts=PTS-STARTPTS[lb];` +
     `[${extraInputs(o)}:v]format=gbrp,setsar=1[lx];[lb][lx]concat=n=2:v=1:a=0` : '') + fxGraph(o, w, h);
   (o.overlays || []).forEach((v, i) => {
+    // A lasso blur's picture is not shown: it is laid on black like any other item (so it moves, turns,
+    // comes and goes and fades the same way), and the result says how much of a blurred copy of the frame
+    // to show at each point.
+    if (v.blur) {
+      src += `,format=gbrp,split=3[zk${i}][zu${i}][zz${i}];[zu${i}]gblur=sigma=${Math.max(0.3, v.blur * h).toFixed(2)}[zg${i}];[zz${i}]drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill`;
+      layItem(v, i);
+      src += `,extractplanes=g[zm${i}];[zg${i}][zm${i}]alphamerge[za${i}];[zk${i}][za${i}]overlay=format=gbrp`;
+    } else layItem(v, i);
+  });
+  function layItem(v, i) {
     const at = `:x='W*(${posExpr(v, 'x')})-w/2':y='H*(${posExpr(v, 'y')})-h/2'`;
     // Frame times are not exact, so a stretch that runs to the end of the clip is left open-ended
     // (otherwise the final frame can fall a hair outside it and lose the item) and the others get a
@@ -488,7 +499,7 @@ function loopGraph(chain, o, w, h) {
       src += `;[q${i}_${j}]${fades}${scale}[s${i}_${j}];[b${i}${j ? `_${j}` : ''}][s${i}_${j}]overlay=format=gbrp${at}${r ? between(r) : ''}` +
         (j < wins.length - 1 ? `[b${i}_${j + 1}]` : '');
     });
-  });
+  }
   if (o.loop === 'bounce') {
     return `${src},split[f][b];[f]trim=start_frame=1,setpts=PTS-STARTPTS[f2];` +
       `[b]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[b2];[f2][b2]concat=n=2:v=1:a=0`;
@@ -1104,6 +1115,14 @@ async function parseEdit(body) {
         if (k.some((v) => v > 0.0005)) o.mask = k;
       }
       o.box = { x: num(b.x ?? 0.5, -5, 6, 'position'), y: num(b.y ?? 0.5, -5, 6, 'position'), w: num(b.w ?? 1, 0.005, 20, 'size'), h: num(b.h ?? 1, 0.005, 20, 'size') };
+      if (c.blur != null && kind === 'image') { // a lasso blur: its picture is the shape to blur inside, and it may move along a path
+        o.blur = num(c.blur, 0.0005, 0.5, 'blur');
+        o.crop = o.mask = undefined;
+        if (c.path) {
+          if (!Array.isArray(c.path.pts) || c.path.pts.length < 2 || c.path.pts.length > 200) throw httpError(400, 'Bad edit settings (blur path)');
+          o.path = { dt: num(c.path.dt, 0.001, 1e3, 'blur path'), pts: c.path.pts.map((q) => [num(q[0], -5, 6, 'blur path'), num(q[1], -5, 6, 'blur path')]) };
+        }
+      }
     }
     p.clips.push(o);
   }
@@ -1128,6 +1147,17 @@ async function renderEdit(job, p) {
     const bw = Math.max(2, Math.round(c.box.w * p.w)), bh = Math.max(2, Math.round(c.box.h * p.h));
     const x = Math.round(c.box.x * p.w - bw / 2), y = Math.round(c.box.y * p.h - bh / 2);
     const end = c.start + c.dur;
+    if (c.blur) {
+      // A lasso blur: its shape is laid on black where the blur is at each moment, and the result says how
+      // much of a blurred copy of the picture so far to show at each point.
+      const on = `enable='between(t,${(c.start - 0.001).toFixed(3)},${(end - 0.001).toFixed(3)})'`;
+      const at = c.path ? `x='W*(${posExpr(c, 'x', c.start)})-w/2':y='H*(${posExpr(c, 'y', c.start)})-h/2'` : `x=${x}:y=${y}`;
+      parts.push(`[${c.input}:v]fps=${F},scale=${bw}:${bh}:flags=bicubic,format=rgba,setsar=1,setpts=PTS-STARTPTS+${c.start.toFixed(3)}/TB[v${k}]`);
+      parts.push(`[b${k}]split=3[zk${k}][zu${k}][zz${k}];[zu${k}]gblur=sigma=${Math.max(0.3, c.blur * Math.min(p.w, p.h)).toFixed(2)}:${on}[zg${k}];` +
+        `[zz${k}]format=gbrp,drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill[zb${k}];[zb${k}][v${k}]overlay=format=gbrp:${at}:eof_action=pass:${on},extractplanes=g[zm${k}];` +
+        `[zg${k}][zm${k}]alphamerge[za${k}];[zk${k}][za${k}]overlay=eof_action=pass,format=yuv420p[b${k + 1}]`);
+      return;
+    }
     // A mask keeps only part of the clip's picture, which is then laid down where that part belongs.
     const ml = c.mask ? Math.round(c.mask[0] * bw) : 0, mt = c.mask ? Math.round(c.mask[1] * bh) : 0;
     const mw = c.mask ? Math.max(1, bw - ml - Math.round(c.mask[2] * bw)) : bw, mh = c.mask ? Math.max(1, bh - mt - Math.round(c.mask[3] * bh)) : bh;
@@ -1370,6 +1400,7 @@ function parseOverlays(list) {
     const file = path.join(WORK, `${v.id}.png`);
     if (!/^ov-[a-f0-9]{16}$/.test(v.id) || !fs.existsSync(file)) throw httpError(400, 'A caption or sticker picture was not found — please try again.');
     const o = { file, wf: num(v.wf, 0.0005, 30), hf: num(v.hf, 0.0005, 30), x: num(v.x ?? 0.5, -20, 20), y: num(v.y ?? 0.5, -20, 20) };
+    if (v.blur != null) o.blur = num(v.blur, 0.0005, 0.5); // a lasso blur: its picture is the shape to blur inside
     if (Array.isArray(v.win) && v.win.length && v.win.length <= 40) o.win = v.win.map((r) => [num(r[0], 0, 1e4), num(r[1], 0, 1e4)]);
     if (v.dyn) {
       const keys = (a, lo, hi) => {

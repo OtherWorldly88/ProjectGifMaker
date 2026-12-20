@@ -7,7 +7,7 @@
 // code, and are sent to the server as a picture when the edit is exported. Filters (the looks, effects
 // and natural fix from the Photo filters tab) go over the whole finished picture.
 // This file shares app.js's globals ($, clamp, esc, fmtTime, fmtMB, runJob, openVideo, resetToDrop,
-// FONTS, EMOJI_FONT, STICKERS, DRAWN, drawnUrl, fontOf, drawContent).
+// FONTS, EMOJI_FONT, STICKERS, DRAWN, drawnUrl, fontOf, drawContent) and uses lasso.js for the lasso blur.
 
 (() => {
 const IMG_LEN = 4, TEXT_LEN = 3, MIN_DUR = 0.1, SNAP = 8, HEAD = 46;
@@ -29,8 +29,11 @@ const E = {
   cropping: null, // the id of the clip whose crop is being edited
   masking: null, // the id of the clip whose mask is being set
   fx: PhotoFX.defaults(), fxStats: null, fxDate: Date.now(), comparing: false,
+  lasso: false, draft: null, // a blur's loop is being drawn on the picture
+  follow: null, // { id, progress, tok } while a blur's path is being worked out
 };
-const isStill = (c) => c.media.kind === 'image' || c.media.kind === 'text';
+const isStill = (c) => c.media.kind === 'image' || c.media.kind === 'text' || c.media.kind === 'blur';
+const isBlur = (c) => c.media.kind === 'blur';
 
 const isTab = () => document.body.dataset.tab === 'video';
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
@@ -57,6 +60,10 @@ const MASK_MAX = 0.95; // the most that can be hidden across one direction
 // Where a clip sits in the picture, as fractions of it: centre and size. "Fit" shows the whole clip
 // (bars where the shapes differ); "Fill" covers the picture and trims what hangs over.
 function boxOf(c) {
+  if (isBlur(c)) {
+    const h = c.scale * c.media.fh, p = blurPos(c, E.t);
+    return { x: p.x, y: p.y, w: h * c.media.aspect / E.shape, h };
+  }
   if (c.media.kind === 'text') {
     const h = c.scale * c.media.h / (TEXT_PX * 10);
     return { x: c.x, y: c.y, w: h * (c.media.w / c.media.h) / E.shape, h };
@@ -165,10 +172,10 @@ function textMedia(item) {
 }
 
 // Captions and stickers go on the top video track, over everything; when that is taken at the
-// playhead, a new track is added above it.
-function roomOnTop(dur) {
+// playhead (or from `at`), a new track is added above it.
+function roomOnTop(dur, at = E.t) {
   const top = vTracks().pop();
-  if (!onTrack(top.id).some((c) => c.start < E.t + dur && endOf(c) > E.t)) return top;
+  if (!onTrack(top.id).some((c) => c.start < at + dur && endOf(c) > at)) return top;
   const tr = { id: E.nextTrack++, kind: 'v' };
   E.tracks.splice(vTracks().length, 0, tr);
   return tr;
@@ -200,6 +207,110 @@ async function addDrawn(name) {
   c.dur = TEXT_LEN; c.scale = 0.35;
   E.sel = c.id;
   changed();
+}
+
+// ---------- lasso blur ----------
+// A blur is a clip as well: it sits on a video track and blurs whatever the tracks below it show inside
+// its outline, which is drawn freehand on the picture. It can follow something moving in the video under
+// it: the server works out that thing's path through the video's own frames, and the path is kept here in
+// fractions of the picture (`c.path`), timed from the start of the blur clip.
+
+function blurMedia(poly, aspect, fh) {
+  const k = 512 / Math.max(aspect, 1), img = document.createElement('canvas'); // the outline filled in white, which is what the server gets
+  img.width = Math.max(2, Math.round(k * aspect)); img.height = Math.max(2, Math.round(k));
+  const x = img.getContext('2d');
+  x.translate(img.width / 2, img.height / 2);
+  Lasso.fill(x, poly, img.width, img.height);
+  return { id: null, kind: 'blur', name: 'Blur', poly, aspect, fh, strength: Lasso.DEFAULT, dur: 0, w: img.width, h: img.height, hasAudio: false, thumb: null, playable: true, img, sent: null };
+}
+
+// Where a followed path is at a moment of the blur clip's own time.
+function pathAt(path, tau) {
+  const n = path.pts.length, f = clamp((tau - path.t0) * path.fps, 0, n - 1), i = Math.min(Math.floor(f), n - 2), u = f - i;
+  if (n < 2) return path.pts[0];
+  const a = path.pts[i], b = path.pts[i + 1];
+  return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+}
+// The middle of a blur at timeline time t. A followed one moves by however far its target has moved
+// since the frame following was set on, where it sits at its own x and y.
+function blurPos(c, t) {
+  if (!c.path) return { x: c.x, y: c.y };
+  const p = pathAt(c.path, c.in + (t - c.start));
+  return { x: c.x + p[0] - c.path.ax, y: c.y + p[1] - c.path.ay };
+}
+
+// The topmost video clip showing at a point of the picture, among the tracks below `layer`.
+function videoUnder(x, y, t, layer = Infinity) {
+  return E.clips.filter((c) => c.media.kind === 'video' && activeAt(c, t) && layerOf(c) < layer).sort((a, b) => layerOf(b) - layerOf(a))
+    .find((c) => { const b = boxOf(c); return Math.abs(x - b.x) <= b.w / 2 && Math.abs(y - b.y) <= b.h / 2; }) || null;
+}
+
+// How a clip's file is laid on the picture: a point of the picture as a point of the file's own frame, and back (all as fractions).
+function mapper(v) {
+  const { w: W, h: H } = outSize(), b = boxPx(v, W, H), q = cropOf(v), sw = v.media.w, sh = v.media.h;
+  const qw = sw * (1 - q.l - q.r), qh = sh * (1 - q.t - q.b), k = Math.max(b.w / qw, b.h / qh);
+  const ox = sw * q.l + (qw - b.w / k) / 2, oy = sh * q.t + (qh - b.h / k) / 2;
+  return { k, to: (x, y) => [(ox + (x * W - b.x) / k) / sw, (oy + (y * H - b.y) / k) / sh], from: (u, w) => [(b.x + (u * sw - ox) * k) / W, (b.y + (w * sh - oy) * k) / H] };
+}
+
+const MAX_FOLLOW = 60; // seconds of video the server follows a point through in one go
+let followSeq = 0;
+// Makes a blur ride on whatever is under its middle on the frame showing now.
+async function followBlur(c) {
+  setPlaying(false);
+  if (!activeAt(c, E.t)) E.t = c.start + Math.min(0.05, c.dur / 2); // the blur has to be on screen to say what it is on
+  const t = E.t, pos = blurPos(c, t), v = videoUnder(pos.x, pos.y, t, layerOf(c)), tok = ++followSeq;
+  c.followMsg = '';
+  const fail = (msg) => { c.followMsg = msg; E.follow = null; renderSide(); };
+  if (!v) return fail('There is no video under it on this frame to follow. Move to a frame where it covers something in a video on a lower track.');
+  let a = Math.max(c.start, v.start), b = Math.min(endOf(c), endOf(v));
+  if (b - a > MAX_FOLLOW) { a = Math.max(a, Math.min(t - MAX_FOLLOW / 2, b - MAX_FOLLOW)); b = a + MAX_FOLLOW; }
+  if (b - a < 0.25) return fail('The blur and the video under it are together for too short a time to follow anything.');
+  const map = mapper(v), { w: W, h: H } = outSize(), box = boxOf(c);
+  const [ux, uy] = map.to(pos.x, pos.y);
+  E.follow = { id: c.id, progress: 0, tok };
+  renderSide();
+  const current = () => E.follow && E.follow.tok === tok && E.clips.includes(c);
+  try {
+    const tr = await runJob('/api/track', { id: v.media.id, start: v.in + (a - v.start), dur: b - a,
+      anchors: [{ t: v.in + (t - v.start), x: clamp(ux, 0, 1), y: clamp(uy, 0, 1) }], size: clamp(Math.min(box.w * W, box.h * H) / map.k / v.media.h, 0.01, 1) }, (j) => {
+      if (!current()) return;
+      E.follow.progress = j.progress;
+      renderSide();
+    }, current);
+    if (!current()) return;
+    // The blur stays where it is on this frame; the path only says how far the target is from there at other times.
+    Object.assign(c, { x: pos.x, y: pos.y });
+    c.path = { t0: c.in + (a - c.start), fps: tr.fps, ok: tr.ok, pts: tr.pts.map((p) => map.from(p[0], p[1])), ax: 0, ay: 0, from: a, to: b };
+    [c.path.ax, c.path.ay] = pathAt(c.path, c.in + (t - c.start));
+  } catch (e) {
+    if (e.message === 'superseded' || !current()) return;
+    c.followMsg = 'Could not follow: ' + e.message;
+  }
+  E.follow = null;
+  changed();
+}
+
+function addBlur(sh) {
+  const { w, h } = outSize(), x = sh.cx / w, y = sh.cy / h;
+  const media = blurMedia(sh.poly, sh.w / sh.h, sh.h / h);
+  // It covers the video it was drawn on from start to finish, and follows what it was drawn around.
+  const under = videoUnder(x, y, E.t);
+  const start = under ? under.start : E.t, dur = under ? under.dur : IMG_LEN;
+  const c = newClip(media, roomOnTop(dur, start).id, start);
+  Object.assign(c, { dur, x, y });
+  E.sel = c.id;
+  changed();
+  if (under) followBlur(c);
+}
+
+function setLasso(on) {
+  E.lasso = on && !$('#veWork').hidden;
+  E.draft = null;
+  $('#veAddBlur').classList.toggle('on', E.lasso);
+  $('#veCanvas').classList.toggle('lasso', E.lasso);
+  if (E.lasso) { setPlaying(false); E.sel = null; E.cropping = null; E.masking = null; $('#veCropLayer').hidden = true; renderTl(); }
+  renderSide();
 }
 
 // ---------- clips ----------
@@ -278,8 +389,9 @@ function splitAtPlayhead() {
   if (!c) return;
   const cut = E.t - c.start;
   // Each half of a caption gets its own copy, so they can be worded differently afterwards.
-  const b = newClip(c.media.kind === 'text' ? textMedia({ ...c.media.item }) : c.media, c.track, E.t);
-  Object.assign(b, { crop: c.crop ? { ...c.crop } : null, mask: c.mask ? { ...c.mask } : null, in: isStill(c) ? 0 : c.in + cut, dur: c.dur - cut, mode: c.mode, scale: c.scale, x: c.x, y: c.y, volume: c.volume, muted: c.muted });
+  const b = newClip(c.media.kind === 'text' ? textMedia({ ...c.media.item }) : isBlur(c) ? { ...c.media } : c.media, c.track, E.t);
+  if (c.path) b.path = c.path; // a followed blur's path is timed from the clip's own clock, which the second half carries on
+  Object.assign(b, { crop: c.crop ? { ...c.crop } : null, mask: c.mask ? { ...c.mask } : null, in: isStill(c) && !isBlur(c) ? 0 : c.in + cut, dur: c.dur - cut, mode: c.mode, scale: c.scale, x: c.x, y: c.y, volume: c.volume, muted: c.muted });
   c.dur = cut;
   E.sel = b.id;
   changed();
@@ -398,6 +510,13 @@ function draw(now) {
   for (const c of live) {
     const src = isStill(c) ? c.media.img : c.el;
     const b = boxPx(c, W, H);
+    if (isBlur(c)) { // blurs what the tracks below have put inside its outline
+      cx.save();
+      cx.translate(b.x + b.w / 2, b.y + b.h / 2);
+      Lasso.blur(cx, c.media.poly, b.w, b.h, Lasso.frac(c.media.strength) * Math.min(W, H));
+      cx.restore();
+      continue;
+    }
     const sw = src && (src.videoWidth || src.naturalWidth || src.width), sh = src && (src.videoHeight || src.naturalHeight || src.height);
     if (sw && sh && (isStill(c) || src.readyState >= 2)) {
       cx.imageSmoothingQuality = 'high';
@@ -433,12 +552,19 @@ function draw(now) {
     const b = boxPx(c, cv.width, cv.height);
     out.strokeStyle = '#c6f24e'; out.lineWidth = 2;
     out.strokeRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
+    if (isBlur(c)) {
+      out.save();
+      out.translate(b.x + b.w / 2, b.y + b.h / 2);
+      Lasso.outline(out, c.media.poly, b.w, b.h, cv.width / (cv.clientWidth || cv.width));
+      out.restore();
+    }
     if (c === masking) { // a handle on each side, at the mask's edge
       const u = cv.width / (cv.clientWidth || cv.width), hd = 8 * u;
       out.fillStyle = '#4dd2ff'; out.strokeStyle = '#06222c'; out.lineWidth = 1.5 * u;
       for (const [, x, y] of maskHandles(c, b)) { out.fillRect(x - hd, y - hd, hd * 2, hd * 2); out.strokeRect(x - hd, y - hd, hd * 2, hd * 2); }
     }
   }
+  if (E.draft) Lasso.draft(out, E.draft.map((p) => [p[0] * cv.width, p[1] * cv.height]), cv.width / (cv.clientWidth || cv.width)); // the loop being drawn
 }
 
 let last = 0;
@@ -478,6 +604,15 @@ const pvPoint = (e) => {
   const r = cv.getBoundingClientRect();
   return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
 };
+Lasso.capture(cv, (e) => { const p = pvPoint(e); return [clamp(p.x, 0, 1), clamp(p.y, 0, 1)]; }, () => E.lasso, {
+  draw: (pts) => { E.draft = pts; },
+  done: (pts) => {
+    const { w, h } = outSize(), u = w / (cv.clientWidth || w); // picture pixels per screen pixel
+    const sh = pts && Lasso.shape(pts.map((p) => [p[0] * w, p[1] * h]), 3 * u, 10 * u);
+    setLasso(false);
+    if (sh) addBlur(sh);
+  },
+});
 cv.addEventListener('pointerdown', (e) => {
   if (E.cropping != null) return;
   const p = pvPoint(e);
@@ -508,8 +643,10 @@ cv.addEventListener('pointermove', (e) => {
     return;
   }
   let x = pvDrag.x + p.x - pvDrag.p.x, y = pvDrag.y + p.y - pvDrag.p.y;
-  if (Math.abs(x - 0.5) < 0.015) x = 0.5; // the middle is sticky
-  if (Math.abs(y - 0.5) < 0.015) y = 0.5;
+  if (!isBlur(c)) { // the middle is sticky
+    if (Math.abs(x - 0.5) < 0.015) x = 0.5;
+    if (Math.abs(y - 0.5) < 0.015) y = 0.5;
+  }
   c.x = clamp(x, -0.5, 1.5); c.y = clamp(y, -0.5, 1.5);
   E.result = null;
 });
@@ -518,7 +655,7 @@ cv.addEventListener('pointerup', endPvDrag);
 cv.addEventListener('pointercancel', endPvDrag);
 cv.addEventListener('wheel', (e) => {
   const c = selClip();
-  if (!c || c.media.kind === 'audio' || E.cropping != null) return;
+  if (!c || c.media.kind === 'audio' || E.cropping != null || E.lasso) return;
   e.preventDefault();
   if (E.masking === c.id) return; // its size is locked while its mask is being set
   c.scale = clamp(c.scale * (e.deltaY < 0 ? 1.05 : 1 / 1.05), 0.1, 4);
@@ -569,7 +706,7 @@ function renderTl() {
     <div class="ve-row ${tr.kind}">
       <span class="ve-rowhead">${trackName(tr)}</span>
       <div class="ve-lane" data-track="${tr.id}" style="width:${W}px">${onTrack(tr.id).map((c) => `
-        <div class="ve-clip ${c.media.kind === 'text' ? 'image text' : c.media.kind}${c.id === E.sel ? ' on' : ''}" data-clip="${c.id}" style="left:${c.start * E.pps}px;width:${Math.max(4, c.dur * E.pps)}px;${
+        <div class="ve-clip ${c.media.kind === 'text' ? 'image text' : isBlur(c) ? 'image blur' : c.media.kind}${c.id === E.sel ? ' on' : ''}" data-clip="${c.id}" style="left:${c.start * E.pps}px;width:${Math.max(4, c.dur * E.pps)}px;${
   c.media.thumb ? `background-image:url(${c.media.thumb})` : ''}">
           <b data-h="l"></b><span>${esc(c.media.name)}</span><b data-h="r"></b>
         </div>`).join('')}
@@ -631,7 +768,7 @@ tlInner.addEventListener('pointermove', (e) => {
     const lo = Math.max(before ? endOf(before) : 0, still ? 0 : drag.start - drag.in);
     const s = clamp(snap(drag.start + d, c), lo, drag.start + drag.dur - MIN_DUR);
     c.start = s; c.dur = drag.dur - (s - drag.start);
-    if (!still) c.in = drag.in + (s - drag.start);
+    if (!still || isBlur(c)) c.in = drag.in + (s - drag.start); // a blur keeps its own clock too, so a followed one stays on its path
   } else {
     const after = onTrack(c.track, c).find((o) => o.start >= drag.start + drag.dur - 1e-6);
     const hi = Math.min(after ? after.start : Infinity, still ? Infinity : drag.start + c.media.dur - drag.in);
@@ -708,12 +845,26 @@ function renderSide() {
   // The panel is always there, so choosing a clip never shifts the page under the pointer.
   $('#veClipName').textContent = c ? c.media.name : 'Click a clip on the timeline or in the picture to adjust it.';
   $('#veClipName').classList.toggle('hint', !c);
-  if (!c) for (const id of ['#vePicTools', '#veSoundTools', '#veLenRow', '#veTextTools']) $(id).hidden = true;
+  if (E.lasso) $('#veClipName').textContent = 'Draw a loop on the picture around what to blur. Esc cancels.';
+  if (!c) for (const id of ['#vePicTools', '#veSoundTools', '#veLenRow', '#veTextTools', '#veBlurTools']) $(id).hidden = true;
   $('#veClipInfo').textContent = '';
   if (c) {
     $('#vePicTools').hidden = !pic;
-    const text = c.media.kind === 'text', words = text && c.media.item.type === 'text';
-    $('#veModes').hidden = text;
+    const text = c.media.kind === 'text', words = text && c.media.item.type === 'text', blur = isBlur(c);
+    $('#veModes').hidden = text || blur;
+    $('#veCentre').hidden = $('#veMaskRow').hidden = blur;
+    $('#veBlurTools').hidden = !blur;
+    if (blur) {
+      $('#veBlur').value = c.media.strength; $('#veBlur').nextElementSibling.value = c.media.strength;
+      const busy = E.follow && E.follow.id === c.id, lost = c.path ? (c.path.ok.match(/0/g) || []).length / c.path.fps : 0;
+      $('#veFollow').textContent = c.path ? 'Follow again from this frame' : 'Follow motion from this frame';
+      $('#veUnfollow').hidden = !c.path && !busy;
+      $('#veFollowInfo').textContent = busy ? `Following… ${Math.round(E.follow.progress * 100)}%`
+        : c.followMsg ? c.followMsg
+          : c.path ? `Following from ${fmtTime(c.path.from)} to ${fmtTime(c.path.to)}` + (lost >= 0.3 ? `; the target was lost for ${lost.toFixed(1)} s.` : '.') +
+            ' If it slips, go to that frame and drag the blur back over the target, or split the blur there and follow again. After moving this clip or the video under it, follow again.'
+            : 'It blurs everything on the tracks below it. Go to a frame where it covers what to blur, then follow to make it ride on that as it moves.';
+    }
     $('#veTextTools').hidden = !words;
     if (words) {
       const it = c.media.item;
@@ -723,7 +874,7 @@ function renderSide() {
       $('#veColors').innerHTML = COLORS.map((col) => `<button data-color="${col}" class="${col === it.color ? 'on' : ''}" style="background:${col}"></button>`).join('') +
         `<input type="color" id="veColor" value="${it.color}" title="Any colour">`;
     }
-    $('#veCropRow').hidden = !pic || text;
+    $('#veCropRow').hidden = !pic || text || blur;
     const cropping = E.cropping === c.id;
     $('#veCrop').textContent = cropping ? 'Done' : 'Crop';
     $('#veCrop').classList.toggle('on', cropping);
@@ -797,6 +948,16 @@ $('#veMask').onclick = () => {
   renderSide();
 };
 $('#veMaskReset').onclick = () => { const c = selClip(); if (c) { c.mask = null; changed(); } };
+$('#veBlur').addEventListener('input', (e) => { const c = selClip(); if (c && isBlur(c)) { c.media.strength = Number(e.target.value); c.media.sent = null; e.target.nextElementSibling.value = e.target.value; E.result = null; } });
+$('#veFollow').onclick = () => { const c = selClip(); if (c && isBlur(c)) followBlur(c); };
+$('#veUnfollow').onclick = () => {
+  const c = selClip();
+  if (!c || !isBlur(c)) return;
+  if (E.follow && E.follow.id === c.id) E.follow = null;
+  Object.assign(c, { ...blurPos(c, clamp(E.t, c.start, endOf(c))), path: null, followMsg: '' }); // stays where it is on this frame
+  changed();
+};
+$('#veAddBlur').onclick = () => setLasso(!E.lasso);
 $('#veCentre').onclick = () => { const c = selClip(); if (c) { c.x = c.y = 0.5; c.scale = 1; changed(); } };
 $('#veLen').addEventListener('change', (e) => {
   const c = selClip();
@@ -945,6 +1106,7 @@ for (const id of ['#veFile', '#veAdd']) $(id).addEventListener('change', (e) => 
 
 document.addEventListener('keydown', (e) => {
   if (!isTab() || $('#veWork').hidden || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if (E.lasso && e.key === 'Escape') return setLasso(false);
   if (e.code === 'Space') { e.preventDefault(); setPlaying(!E.playing); }
   else if (e.key === 'Delete' || e.key === 'Backspace') { const c = selClip(); if (c) { e.preventDefault(); removeClip(c); changed(); } }
   else if (e.key === 's' || e.key === 'S') splitAtPlayhead();
@@ -959,12 +1121,23 @@ async function project() {
   // Captions go to the server as pictures; one that has not changed since last time is not sent again.
   for (const c of E.clips) {
     const m = c.media;
+    if (m.kind === 'blur' && !m.id) m.id = (await sendPicture(m.img, '/api/media?name=blur.png', 'a blur')).id; // the outline of a blur, filled in
     if (m.kind !== 'text') continue;
     const key = JSON.stringify(m.item);
     if (m.sent !== key || !m.id) { m.id = (await sendPicture(m.img, '/api/media?name=caption.png', 'a caption')).id; m.sent = key; }
   }
+  // A blur goes as the place it starts in, how strong it is, and (when it follows something) where it is at even steps through the clip.
+  const blurOf = (c) => {
+    const p = blurPos(c, c.start), o = { box: { ...boxOf(c), x: p.x, y: p.y }, blur: Lasso.frac(c.media.strength), in: 0 };
+    if (c.path) {
+      const n = clamp(Math.ceil(c.dur * 15) + 1, 2, 200), dt = c.dur / (n - 1);
+      o.path = { dt, pts: Array.from({ length: n }, (_, i) => { const q = blurPos(c, c.start + i * dt); return [+q.x.toFixed(5), +q.y.toFixed(5)]; }) };
+    }
+    return o;
+  };
   return { w, h, fps: FPS, bg: E.bg, fx: await buildFx(), clips: E.clips.map((c) => ({ media: c.media.id, start: c.start, in: c.in, dur: c.dur, layer: layerOf(c),
-    volume: c.volume, muted: c.muted, box: c.media.kind === 'audio' ? undefined : boxOf(c), crop: isCropped(c) ? c.crop : undefined, mask: isMasked(c) ? c.mask : undefined })) };
+    volume: c.volume, muted: c.muted, box: c.media.kind === 'audio' ? undefined : boxOf(c), crop: isCropped(c) ? c.crop : undefined, mask: isMasked(c) ? c.mask : undefined,
+    ...(isBlur(c) ? blurOf(c) : null) })) };
 }
 
 $('#veExport').onclick = async () => {

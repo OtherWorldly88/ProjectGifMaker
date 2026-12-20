@@ -101,6 +101,7 @@
           <button id="addText" class="ghost">+ Caption</button>
           <button id="addSticker" class="ghost">+ Sticker</button>
           <label class="ghost" title="Use your own picture as a sticker (PNG with transparency works best)">+ Your image<input type="file" id="stickerFile" accept="image/*" hidden></label>
+          <button id="addBlur" class="ghost" title="Draw a loop on the video around something to blur it. The blur then follows it as it moves.">+ Lasso blur</button>
           <span id="ovInfo" class="tool-info"></span>
         </div>
         <div class="sticker-pick" id="stickerPick" hidden></div>
@@ -120,6 +121,7 @@
               <input type="color" id="ovColor" title="Any colour">
             </span>
           </span>
+          <label class="ov-blur" id="ovBlurTools" hidden title="How strongly what is inside the outline is blurred">Strength <input type="range" id="ovBlur" min="5" max="100" value="40"><output>40</output></label>
           <button id="ovFlipH" class="ghost" title="Mirror left to right">Flip ↔</button>
           <button id="ovFlipV" class="ghost" title="Mirror top to bottom">Flip ↕</button>
           <button id="ovDistort" class="ghost" title="Drag each corner on its own for skew and perspective">Distort</button>
@@ -424,14 +426,16 @@
         <label class="pf-slider">Warmth <input type="range" id="pfWarm" min="-100" max="100" value="0"><output>0</output></label>
       </div>
       <div class="panel">
-        <div class="panel-head">Stickers</div>
+        <div class="panel-head">Stickers and blur</div>
         <div class="ce-row">
           <button id="pfAddSticker" class="ghost">+ Sticker</button>
           <label class="ghost" title="Use your own picture as a sticker (PNG with transparency works best)">+ Your image<input type="file" id="pfStickerFile" accept="image/*" hidden></label>
+          <button id="pfAddBlur" class="ghost" title="Draw a loop on the photo around something to blur it">+ Lasso blur</button>
         </div>
         <div class="sticker-pick ce-pick" id="pfStickerPick" hidden></div>
         <div id="pfItemEdit" class="ce-item" hidden>
           <label class="pf-slider" style="margin-top:0">Size <input type="range" id="pfItemSize" min="2" max="60" value="10"><output>10</output></label>
+          <label class="pf-slider" id="pfItemBlurRow" hidden>Blur <input type="range" id="pfItemBlur" min="5" max="100" value="40"><output>40</output></label>
           <div class="ce-row">
             <button id="pfItemDup" class="ghost">Duplicate</button>
             <button id="pfItemDel" class="ghost" title="Shortcut: Delete">Delete</button>
@@ -440,7 +444,7 @@
           </div>
           <p id="pfItemTip" class="hint" style="margin:0">Drag it to move it. The square handle resizes, the round one turns.</p>
         </div>
-        <p id="pfItemHint" class="hint">Stickers go on top of the look, on this photo only.</p>
+        <p id="pfItemHint" class="hint">Stickers and blurs go on top of the look, on this photo only.</p>
       </div>
       <div class="panel">
         <div class="panel-head">Save</div>
@@ -646,6 +650,14 @@
               <button id="veCentre" class="ghost" title="Back to the middle at normal size">Reset position</button>
             </div>
             <label class="pf-slider">Size <input type="range" id="veScale" min="10" max="300" value="100"><output>100</output></label>
+            <div id="veBlurTools" hidden>
+              <label class="pf-slider" title="How strongly what is inside the outline is blurred">Strength <input type="range" id="veBlur" min="5" max="100" value="40"><output>40</output></label>
+              <div class="ce-row" style="margin-top:12px">
+                <button id="veFollow" class="btn">Follow motion from this frame</button>
+                <button id="veUnfollow" class="ghost" hidden>Stop following</button>
+              </div>
+              <p id="veFollowInfo" class="hint"></p>
+            </div>
             <div class="ce-row" id="veCropRow" style="margin-top:12px;align-items:center">
               <button id="veCrop" class="ghost" title="Cuts away the edges of this clip. What is left fills the clip's place in the picture.">Crop</button>
               <button id="veCropReset" class="ghost" hidden>Reset crop</button>
@@ -709,6 +721,7 @@
         <span class="spacer"></span>
         <button id="veAddText" class="ghost" title="Adds a caption at the playhead, on the top track">+ Caption</button>
         <button id="veAddSticker" class="ghost">+ Sticker</button>
+        <button id="veAddBlur" class="ghost" title="Draw a loop on the picture around something to blur it. The blur goes on the top track, covers the video under it and follows what it was drawn around.">+ Lasso blur</button>
         <button id="veAddV" class="ghost" title="Adds a video track above the others; what is on it is drawn over the tracks below">+ Video track</button>
         <button id="veAddA" class="ghost">+ Sound track</button>
         <label class="ve-zoom">Zoom <input type="range" id="veZoom" min="8" max="240" value="60"></label>
@@ -722,6 +735,7 @@
  </div>
 </main>
 
+<script src="lasso.js"></script>
 <script src="app.js"></script>
 <script src="stickers.js"></script>
 <script src="filters.js"></script>

@@ -48,12 +48,14 @@ function gxPaint() {
   cv.hidden = false;
 }
 
-// Called on every screen refresh by app.js; repaints only when the frame, the crop or the settings changed.
+// Called on every screen refresh by app.js; repaints only when the frame, the crop or the settings changed,
+// and says whether it did (a lasso blur is made from this picture, so it has to be redone too).
 function fxTick(t) {
   const c = S.crop, key = [t, c ? [c.x, c.y, c.w, c.h] : 0, GX.rev, GX.comparing, vid.readyState >= 2].join();
-  if (key === GX.key) return;
+  if (key === GX.key) return false;
   GX.key = key;
   gxPaint();
+  return true;
 }
 
 // ---------- the recipe for the server ----------

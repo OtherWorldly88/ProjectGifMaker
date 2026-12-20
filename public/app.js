@@ -13,7 +13,7 @@ const S = {
   crop: null, cropMode: false, cropAspect: null,
   loop: { mode: 'none', fade: 0.5, repeat: true },
   speed: 1,
-  items: [], selItem: null,
+  items: [], selItem: null, lasso: false, draft: null,
   model: null, stale: false, analyzing: false, analysisProgress: 0, analysisError: null, analysisToken: 0,
   choice: null, choiceManual: false,
   encoding: null,
@@ -114,6 +114,7 @@ function openVideo(resp, file) {
   setupEncoders(resp.encoders || ['ffmpeg']);
   S.crop = null; S.cropMode = false; S.cropAspect = null; S.speed = 1;
   S.items = []; S.selItem = null; ovTracking = null;
+  S.lasso = false; S.draft = null; ovLayer.classList.remove('lasso'); $('#addBlur').classList.remove('on');
   fxReset(file);
   $('#loopInfo').textContent = '';
   $('#loopNext').hidden = true;
@@ -371,8 +372,8 @@ function tick() {
     $('#ph').style.display = x < 0 || x > 100 ? 'none' : '';
     $('#ph').style.left = x + '%';
     $('#clock').textContent = fmtTime(t);
-    if (S.items.length && t !== ovPaintedT) paintOverlay(); // timed and followed items change with the playhead
-    fxTick(t);
+    const fresh = fxTick(t); // before the items, so a blur is made from the filtered picture as it is now
+    if (S.items.length && (t !== ovPaintedT || (fresh && hasBlur()))) paintOverlay(); // timed and followed items change with the playhead
     $('#ovPh').style.display = $('#ph').style.display;
     $('#ovPh').style.left = x + '%';
   }
@@ -1089,6 +1090,44 @@ for (const [word, text, burst, back] of [
   ['OOPS!', '#ffe14d', '#ff4fa8', '#ffffff'], ['SORRY!', '#ffffff', '#2f6bff', '#4dd2ff'],
   ['LOL!', '#ffe14d', '#8b3dff', '#ffffff'], ['YIKES!', '#ffffff', '#ff7a1a', '#ffe14d'], ['NOPE!', '#ffffff', '#2f2f2f', '#ff3b3b'],
 ]) DRAWN[word] = comicBurst(word, text, burst, back);
+// Censoring: bars, a stamp, tape and a block of mosaic to put over whatever should not be seen.
+const CENSOR_FONT = `font-family="Impact, 'Arial Black', sans-serif" text-anchor="middle" dominant-baseline="central"`;
+function censorMosaic() { // a block of big blurry "pixels", the same every time
+  const tones = ['#e8b796', '#d9a07c', '#c98a68', '#f1c9ad', '#b97a5c', '#dcae90', '#a86a50', '#efd2bd'];
+  let cells = '';
+  for (let j = 0; j < 5; j++) for (let i = 0; i < 8; i++) cells += `<rect x="${i * 50}" y="${j * 50}" width="50.5" height="50.5" fill="${tones[(i * 5 + j * 3 + ((i * j) % 4)) % tones.length]}"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 250" width="800" height="500">${cells}</svg>`;
+}
+function censorTape() { // hazard tape: black lettering on yellow, with slanted stripes along both edges
+  let stripes = '';
+  for (let x = -40; x < 640; x += 44) stripes += `<path d="M${x} 0 l22 0 l-26 26 l-22 0 Z M${x} 114 l22 0 l-26 26 l-22 0 Z"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 140" width="900" height="210"><defs><clipPath id="t"><rect width="600" height="140"/></clipPath></defs>
+    <g clip-path="url(#t)"><rect width="600" height="140" fill="#ffd21f"/><g fill="#111">${stripes}</g>
+    <text x="300" y="72" ${CENSOR_FONT} font-size="76" letter-spacing="6" fill="#111">CENSORED</text></g></svg>`;
+}
+Object.assign(DRAWN, {
+  'Censored': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 150" width="900" height="225">
+    <rect width="600" height="150" fill="#0a0a0a"/>
+    <text x="300" y="78" ${CENSOR_FONT} font-size="104" letter-spacing="8" fill="#ffffff">CENSORED</text></svg>`,
+  'Censored (red)': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 150" width="900" height="225">
+    <rect width="600" height="150" fill="#d7141f"/><rect x="9" y="9" width="582" height="132" fill="none" stroke="#ffffff" stroke-width="5"/>
+    <text x="300" y="78" ${CENSOR_FONT} font-size="96" letter-spacing="8" fill="#ffffff">CENSORED</text></svg>`,
+  'Censored (stamp)': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 300" width="930" height="450"><defs>
+    <filter id="w" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="7" result="n"/>
+    <feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -2.6 1.75" result="m"/><feComposite in="SourceGraphic" in2="m" operator="in"/></filter></defs>
+    <g transform="rotate(-9 310 150)" filter="url(#w)" fill="none" stroke="#d7141f">
+    <rect x="34" y="62" width="552" height="176" rx="18" stroke-width="16"/><rect x="56" y="84" width="508" height="132" rx="8" stroke-width="5"/>
+    <text x="310" y="153" ${CENSOR_FONT} font-size="108" letter-spacing="7" fill="#d7141f" stroke="none">CENSORED</text></g></svg>`,
+  'Censored (tape)': censorTape(),
+  'Censor bar': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 120" width="900" height="180"><rect width="600" height="120" fill="#0a0a0a"/></svg>`,
+  'Censor mosaic': censorMosaic(),
+  'Bleep': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 240" width="780" height="360">
+    <path d="M40 12 H480 Q508 12 508 40 V150 Q508 178 480 178 H210 L150 230 L160 178 H40 Q12 178 12 150 V40 Q12 12 40 12 Z" fill="#ffffff" stroke="#0a0a0a" stroke-width="10" stroke-linejoin="round"/>
+    <text x="260" y="98" ${CENSOR_FONT} font-size="104" letter-spacing="4" fill="#0a0a0a">#$@&amp;%!</text></svg>`,
+  '18+': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="600" height="600">
+    <circle cx="150" cy="150" r="132" fill="#ffffff" stroke="#d7141f" stroke-width="26"/>
+    <text x="150" y="156" ${CENSOR_FONT} font-size="128" fill="#0a0a0a">18+</text></svg>`,
+});
 const drawnUrl = (name) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(DRAWN[name]);
 let ovSeq = 0;
 let ovPaintedT = -1;
@@ -1336,7 +1375,7 @@ function warped(it, b) {
 }
 function contentBox(it, size) {
   const px = (size ?? sizeAt(it, vid.currentTime)) * S.info.height;
-  if (it.type === 'image') return { w: px * it.aspect, h: px, px };
+  if (it.type === 'image' || it.type === 'blur') return { w: px * it.aspect, h: px, px };
   mctx.font = fontOf(it, px);
   const lines = it.type === 'emoji' ? [it.text] : (it.text || ' ').split('\n');
   const tw = Math.max(px * 0.3, ...lines.map((l) => mctx.measureText(l).width));
@@ -1397,8 +1436,18 @@ function drawFlat(ctx, it, b) {
   drawContent(ctx, it, { ...b, w: b.cw, h: b.ch });
   ctx.restore();
 }
+// A lasso blur (type 'blur') has no picture of its own. On the player it blurs the frame showing under
+// its outline (`blurLive`, set while the player's layer is painted). Anywhere else it is drawn as its
+// outline filled in white, which is the picture the server cuts the blurred frame out with.
+let blurLive = null; // { img, x, y, w, h, k }: the frame, where it sits on the layer's canvas, and canvas pixels per source pixel
+const hasBlur = () => S.items.some((it) => it.type === 'blur');
 function drawContent(ctx, it, b) {
   ctx.imageSmoothingQuality = 'high';
+  if (it.type === 'blur') {
+    if (!blurLive) return Lasso.fill(ctx, it.poly, b.w, b.h);
+    if (blurLive.img) Lasso.blur(ctx, it.poly, b.w, b.h, Lasso.frac(it.blur) * S.info.height * blurLive.k, blurLive);
+    return;
+  }
   if (it.type === 'image') return ctx.drawImage(it.img, -b.w / 2, -b.h / 2, b.w, b.h);
   const contrast = isDark(it.color || '#ffffff') ? '#ffffff' : '#000000';
   ctx.font = fontOf(it, b.px);
@@ -1462,6 +1511,10 @@ function paintOverlay() {
       ctx.stroke();
     }
   }
+  // What a blur is made from: the filtered picture when filters are on (it covers the cropped part), else the video itself.
+  const fxc = $('#fxCanvas'), crop = S.crop || { x: 0, y: 0, w: W, h: H }, ready = vid.readyState >= 2 && vid.videoWidth > 0;
+  blurLive = !fxc.hidden && fxc.width > 1 ? { img: fxc, x: crop.x * cw / W, y: crop.y * ch / H, w: crop.w * cw / W, h: crop.h * ch / H, k: cw / W }
+    : { img: ready ? vid : null, x: 0, y: 0, w: cw, h: ch, k: cw / W };
   for (const it of S.items) {
     const p = itemPos(it, t);
     ctx.save();
@@ -1479,8 +1532,14 @@ function paintOverlay() {
     const mx = maskFade(it, t);
     if (mx) drawFading(ctx, it, box, mx);
     else drawBody(ctx, it, { ...box, mask: maskAt(it, t) });
+    if (it === cur && it.type === 'blur' && vid.paused) { // a blur's outline shows while it is selected
+      ctx.scale(box.sx * (it.flipX ? -1 : 1), box.sy * (it.flipY ? -1 : 1));
+      Lasso.outline(ctx, it.poly, box.cw, box.ch, W / cw / Math.min(box.sx, box.sy));
+    }
     ctx.restore();
   }
+  blurLive = null;
+  if (S.draft) Lasso.draft(ctx, S.draft.map((q) => [q[0] * W, q[1] * H]), W / cw); // the loop being drawn
   const it = selItem();
   ovSel.hidden = !it;
   if (it) {
@@ -1512,6 +1571,11 @@ function renderOverlay() {
   const it = selItem();
   $('#ovEdit').hidden = $('#ovTimeRow').hidden = $('#ovFollowRow').hidden = $('#ovFadeRow').hidden = $('#ovAnimRow').hidden = !it;
   if (it) {
+    const blur = it.type === 'blur';
+    if (blur) S.distort = false; // a blur cannot be distorted
+    $('#ovDistort').hidden = blur;
+    $('#ovBlurTools').hidden = !blur;
+    if (blur) { $('#ovBlur').value = it.blur; $('#ovBlur').nextElementSibling.textContent = it.blur; }
     $('#ovShapeReset').hidden = it.sx === 1 && it.sy === 1 && !it.flipX && !it.flipY && !bent(it);
     if (S.distort && !it.quad) it.quad = QUAD.map(() => [0, 0]); // distort mode carries over to whatever is selected
     $('#ovDistort').classList.toggle('on', !!S.distort);
@@ -1524,7 +1588,7 @@ function renderOverlay() {
     $('#ovFlipH').classList.toggle('on', it.flipX);
     $('#ovFlipV').classList.toggle('on', it.flipY);
     const text = it.type === 'text';
-    $('#ovEditLabel').textContent = text ? 'Caption' : 'Sticker';
+    $('#ovEditLabel').textContent = text ? 'Caption' : blur ? 'Blur' : 'Sticker';
     $('#ovTextTools').hidden = !text;
     if (text) {
       if (document.activeElement !== $('#ovText')) $('#ovText').value = it.text;
@@ -1552,20 +1616,21 @@ function renderOverlay() {
     $('#ovUnfollow').hidden = !it.track && !busy;
     const lost = it.track ? lostRuns(it.track, 3) : [];
     $('#ovHideLost').hidden = !lost.length || busy;
-    let msg = 'Pause on a frame, put it on the thing to follow, then press the button.';
+    let msg = blur ? 'Pause on a frame where it covers what to blur, then press the button.' : 'Pause on a frame, put it on the thing to follow, then press the button.';
     if (busy) msg = `Following… ${Math.round(ovTracking.progress * 100)}%`;
     else if (it.trackError) msg = it.trackError;
     else if (it.track) {
       const fixes = it.anchors.length > 1 ? ` · ${it.anchors.length} fix points` : '';
       if (S.sel.end > trackEnd(it.track) + 0.1) msg = `The selection now runs beyond what was followed — press Follow again.`;
       else if (lost.length) msg = `Lost the target for ${lost.reduce((a, r) => a + r[1] - r[0], 0).toFixed(1)} s (red on the timeline)${fixes}. Scrub there and drag the item back onto the target to correct it, or hide it for those stretches.`;
+      else if (blur) msg = `Following through the whole selection${fixes}. If it slips, scrub to that frame and drag the blur back over the target. Alt+drag shifts it relative to the target.`;
       else msg = `Following from ${fmtTime(it.track.start)}${fixes}; before that it stays put. If it slips, scrub to that frame and drag the item back onto the target. Alt+drag shifts it relative to the target.`;
     }
     $('#ovFollowInfo').textContent = msg;
   }
   renderLanes();
   const n = S.items.length;
-  $('#ovInfo').textContent = !n ? '' : it ? (S.masking ? 'Shape and position are locked · drag a side handle inward to hide that part · set keyframes to change it over time'
+  $('#ovInfo').textContent = S.lasso ? 'Draw a loop on the video around what to blur · Esc cancels' : !n ? '' : it ? (S.masking ? 'Shape and position are locked · drag a side handle inward to hide that part · set keyframes to change it over time'
       : (S.distort ? 'Drag each corner handle to distort · drag the item to move it' : 'Drag to move · corner resizes · side handles stretch · round handle rotates'))
     : `${n} item${n > 1 ? 's' : ''} on the video — click one to edit`;
 }
@@ -1741,6 +1806,39 @@ $('#stickerFile').addEventListener('change', (e) => {
   img.src = URL.createObjectURL(f);
 });
 
+// --- lasso blur ---
+// With "+ Lasso blur" on, a loop drawn on the video blurs what is inside it. The blur is an item like a
+// sticker (so it can be moved, resized, timed and keyframed) and starts following what it was drawn
+// around straight away.
+function setLasso(on) {
+  S.lasso = on && !!S.info;
+  S.draft = null;
+  $('#addBlur').classList.toggle('on', S.lasso);
+  ovLayer.classList.toggle('lasso', S.lasso);
+  if (S.lasso) { vid.pause(); S.selItem = null; S.masking = S.distort = false; }
+  renderOverlay();
+}
+$('#addBlur').onclick = () => setLasso(!S.lasso);
+document.addEventListener('keydown', (e) => { if (S.lasso && e.key === 'Escape' && document.body.dataset.tab === 'gif') setLasso(false); });
+Lasso.capture(ovLayer, (e) => {
+  const r = ovLayer.getBoundingClientRect();
+  return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)];
+}, () => S.lasso && !!S.info, {
+  draw: (pts) => { S.draft = pts; ovMissed = false; paintOverlay(); },
+  done: (pts) => {
+    const W = S.info.width, H = S.info.height, u = W / ovLayer.getBoundingClientRect().width; // source pixels per screen pixel
+    const sh = pts && Lasso.shape(pts.map((p) => [p[0] * W, p[1] * H]), 3 * u, 10 * u);
+    setLasso(false);
+    if (!sh) return;
+    const it = addItem({ type: 'blur', poly: sh.poly, aspect: sh.w / sh.h, blur: Lasso.DEFAULT, src: 'blur' + (ovSeq + 1), size: 0.1 });
+    Object.assign(it, { x: sh.cx / W, y: sh.cy / H, size: sh.h / H });
+    const t = vid.currentTime;
+    if (t >= S.sel.start - 0.02 && t <= S.sel.end + 0.02) startFollow(it); // it rides on what it was drawn around
+    else itemsChanged();
+  },
+});
+$('#ovBlur').addEventListener('input', (e) => editItem((it) => { it.blur = Number(e.target.value); }));
+
 const editItem = (fn) => {
   const it = selItem();
   if (!it) return;
@@ -1797,6 +1895,11 @@ $('#ovKeyClear').onclick = () => editItem((it) => { // keeps how it looks on thi
 });
 vid.addEventListener('play', paintOverlay);
 vid.addEventListener('pause', paintOverlay);
+// A blur is made from the frame on screen, which can arrive a moment after the playhead has moved.
+if (vid.requestVideoFrameCallback) {
+  const again = () => { if (hasBlur()) paintOverlay(); vid.requestVideoFrameCallback(again); };
+  vid.requestVideoFrameCallback(again);
+} else vid.addEventListener('seeked', () => { if (hasBlur()) paintOverlay(); });
 
 // --- following a moving point ---
 // Works out the path through every fix point the item has inside the selection.
@@ -1808,8 +1911,9 @@ async function follow(it) {
     it.trackError = 'None of its fix points are inside the selection — stop following and start again from a frame in it.';
     return renderOverlay();
   }
-  // Only the part from the first fix point on is followed.
-  const from = Math.max(S.sel.start, Math.min(...anchors.map((a) => a.t)));
+  // Only the part from the first fix point on is followed. A blur is followed both ways from it, through the
+  // whole selection: what it hides has to stay hidden before that frame too.
+  const from = it.type === 'blur' ? S.sel.start : Math.max(S.sel.start, Math.min(...anchors.map((a) => a.t)));
   if (S.sel.end - from < 0.25) {
     it.trackError = 'There is too little of the selection left after this frame to follow anything — start from an earlier frame.';
     return renderOverlay();
@@ -1834,8 +1938,7 @@ async function follow(it) {
   itemsChanged();
 }
 
-$('#ovFollow').onclick = () => {
-  const it = selItem();
+function startFollow(it) {
   if (!it || !S.info) return;
   vid.pause();
   if (!it.track) { // whatever is under the item on this frame is what gets followed
@@ -1845,7 +1948,8 @@ $('#ovFollow').onclick = () => {
     it.off = { x: p.x - clamp(p.x, 0, 1), y: p.y - clamp(p.y, 0, 1) };
   }
   follow(it);
-};
+}
+$('#ovFollow').onclick = () => startFollow(selItem());
 $('#ovUnfollow').onclick = () => editItem((it) => {
   const p = itemPos(it, vid.currentTime); // stays where it is on this frame
   if (ovTracking && ovTracking.id === it.id) ovTracking = null;
@@ -1873,7 +1977,7 @@ function renderLanes() {
   };
   const mark = (t, cls, attr) => (t < S.view.a || t > S.view.b ? '' : `<b class="${cls}" ${attr} style="left:${pct(t)}%"></b>`);
   $('#ovLaneRows').innerHTML = S.items.map((it) => {
-    const name = it.type === 'image' ? (it.label || 'Image') : it.type === 'emoji' ? it.text : it.text.replace(/\s+/g, ' ').slice(0, 18);
+    const name = it.type === 'blur' ? 'Blur' : it.type === 'image' ? (it.label || 'Image') : it.type === 'emoji' ? it.text : it.text.replace(/\s+/g, ' ').slice(0, 18);
     let h = shownRanges(it, 0, S.info.duration).map((r) => span(r[0], r[1], 'lane-bar')).join('');
     if (it.track) {
       h += span(it.track.start, trackEnd(it.track), 'lane-trk');
@@ -1952,7 +2056,7 @@ async function spriteOf(it, k, size, rot, mask) {
   const rw = rot == null ? Math.hypot(bw, bh) : Math.abs(bw * Math.cos(a)) + Math.abs(bh * Math.sin(a));
   const rh = rot == null ? rw : Math.abs(bw * Math.sin(a)) + Math.abs(bh * Math.cos(a));
   k = Math.min(k, 4096 / Math.max(rw, rh));
-  const key = JSON.stringify([it.type, it.text, it.font, it.color, it.style, size, rot, it.src, k, S.info.height, it.sx, it.sy, it.flipX, it.flipY, bent(it) ? it.quad : 0, mask]);
+  const key = JSON.stringify([it.type, it.text, it.font, it.color, it.style, size, rot, it.src, k, S.info.height, it.sx, it.sy, it.flipX, it.flipY, bent(it) ? it.quad : 0, mask, it.poly || 0]);
   if (spriteCache.has(key)) return spriteCache.get(key);
   const cv = document.createElement('canvas');
   cv.width = Math.max(2, Math.ceil(rw * k));
@@ -2006,6 +2110,7 @@ async function buildOverlays() {
       if (!whole) o.win = shown;
     }
     Object.assign(o, { id: sp.id, wf: sp.w / c.w, hf: sp.h / c.h });
+    if (it.type === 'blur') o.blur = +(Lasso.frac(it.blur) * H / c.h).toFixed(5); // the blur's radius as a fraction of the GIF's height
     if (it.track || ks.some((k) => k.x !== ks[0].x || k.y !== ks[0].y)) {
       const n = clamp(Math.ceil(selLen() * (it.track ? it.track.fps : 30)) + 1, 2, 121);
       const dt = clip / (n - 1);

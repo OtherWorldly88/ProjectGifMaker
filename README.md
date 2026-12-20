@@ -63,6 +63,8 @@ Drop in a video or an existing GIF, pick a moment, set a size budget, and get th
 - Choose when each item appears and disappears, with optional fade in and fade out.
 - Keyframes animate size, angle and position over time.
 - **Follow motion** makes an item ride on something moving in the video. You can pin the target on several frames and hide the item where the target is lost.
+- **Lasso blur**: draw a loop around something to blur what is inside it. The blur follows what it was drawn around through the whole selection, and is an item like any other: set its strength, move, resize, mask, time, fade and keyframe it, and correct the path by dragging it back onto the target.
+- The sticker set includes **Censored** bars, a stamp, hazard tape, a plain black bar and a block of mosaic.
 
 ### Filters
 
@@ -113,6 +115,7 @@ Drop one photo or a whole batch, pick a look, and save them all at once.
 - **Adjust**: brightness, contrast, saturation and warmth.
 - **Natural fix**: makes AI-generated pictures read as real photographs, with Amount and Amateur sliders.
 - Apply the same look to every photo in a batch, or set each one separately.
+- **Lasso blur**: draw a loop on the photo to blur what is inside it, with a strength slider. It goes on top of the look, on that photo only, and can be moved, resized, turned and masked like a sticker.
 - **Stickers**: the same set as the GIFs tab, or your own image. Drag to move, resize and turn them; they go on top of the look, on that photo only. **Mask** hides part of a sticker from any side; the cut is square to the picture at the angle the sticker is turned to, then stays with it.
 - Hold to compare with the original.
 - Save as JPEG or PNG at the photo's full size.
@@ -152,6 +155,7 @@ Arrange videos, pictures and sounds on a timeline and export an MP4 with sound.
 - **Mask**: hides part of any clip, caption or sticker from any side, leaving the rest where it is.
 - **Sound**: volume and mute for each clip and each sound.
 - **Captions and stickers**: added at the playhead as clips on the top track, so they are trimmed, moved and split like anything else. Captions have the same fonts, styles and colours as in the GIFs tab; stickers are the same emoji and drawn set.
+- **Lasso blur**: draw a loop on the picture to blur what is inside it. The blur is a clip on the top track that blurs everything on the tracks below it; it covers the video it was drawn on from start to finish and follows what it was drawn around. Follow again from any frame after moving things, or split the blur and follow each part on its own.
 - **Filters**: the looks, effects, adjustments and Natural fix from the Photo filters tab, applied over the whole picture with a live preview. Film grain makes the MP4 much larger.
 - **Export**: saves an MP4 (H.264 with AAC sound, 30 frames per second), up to 10 minutes long.
 - **Open in GIFs** carries the finished edit to the GIFs tab to make a size-budgeted GIF from it.
@@ -163,6 +167,7 @@ Arrange videos, pictures and sounds on a timeline and export an MP4 with sound.
 | --- | --- |
 | `morph.js` | The Morph loop: measures movement between the end and start and builds the in-between frames |
 | `server.js` | The server: uploads, analysis, loop finding, motion following and GIF encoding through ffmpeg and gifski |
+| `public/lasso.js` | Lasso blur: drawing the loop and blurring inside it, shared by the GIFs, Photo filters and Video editor tabs |
 | `public/app.js` | GIFs tab |
 | `public/seq.js` | Photo animation tab |
 | `public/gifx.js` | Filters on video |

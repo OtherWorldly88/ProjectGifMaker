@@ -866,7 +866,7 @@ function render(src, sw, sh, st, meta, maxSide = Infinity) {
 
 // ---------- state ----------
 
-const P = { photos: [], cur: -1, shared: defaults(), linked: true, format: 'jpeg', busy: false, comparing: false, nextId: 1, sel: null, nextItem: 1, mask: null };
+const P = { photos: [], cur: -1, shared: defaults(), linked: true, format: 'jpeg', busy: false, comparing: false, nextId: 1, sel: null, nextItem: 1, mask: null, lasso: false, draft: null };
 const curPhoto = () => P.photos[P.cur] || null;
 // Stickers belong to the photo they were put on (`p.items`), whatever look is shared across the batch.
 const selItem = () => (curPhoto() ? curPhoto().items.find((it) => it.id === P.sel) : null) || null;
@@ -971,7 +971,9 @@ function drawPreview(keep) {
   $('#pfBadge').hidden = !P.comparing;
   if (P.comparing) return;
   for (const it of p.items) Stickers.drawItem(ctx, it, cv.width, cv.height, masking() && it.id === P.sel);
-  if (selItem()) Stickers.drawFrame(ctx, Stickers.itemBoxAt(selItem(), cv.width, cv.height), cv.width, cv.height, screenUnit(cv), masking() ? selItem() : null);
+  const sel = selItem();
+  if (sel) Stickers.drawFrame(ctx, Stickers.itemBoxAt(sel, cv.width, cv.height), cv.width, cv.height, screenUnit(cv), masking() ? sel : null, sel.type === 'blur' ? sel.poly : null);
+  if (P.draft) Lasso.draft(ctx, P.draft, screenUnit(cv)); // the loop being drawn
 }
 
 // `items` adds the photo's stickers; the thumbnail shows the middle square of the photo, so they are placed to match.
@@ -1057,6 +1059,12 @@ function renderItemTools() {
   $('#pfItemMaskClear').hidden = !Stickers.masked(it);
   $('#pfItemTip').textContent = masking() ? 'It is locked in place. Drag a blue handle inward to hide that side. The cut is square to the picture as the item is turned now, and then stays with it: turn the item first to cut at another angle.' : 'Drag it to move it. The square handle resizes, the round one turns.';
   $('#pfItemSize').disabled = masking();
+  const blur = it.type === 'blur';
+  $('#pfItemBlurRow').hidden = !blur;
+  if (blur) {
+    $('#pfItemBlur').value = it.blur;
+    $('#pfItemBlur').nextElementSibling.textContent = it.blur;
+  }
 }
 
 function renderSave() {
@@ -1179,6 +1187,20 @@ $('#pfStickerFile').addEventListener('change', async (e) => {
   try { addItem(await Stickers.fromFile(file)); } catch { $('#pfMsg').textContent = `Could not open ${file.name} — this browser can't read that format.`; }
 });
 $('#pfItemSize').addEventListener('input', (e) => editItem((it) => { it.size = Number(e.target.value) / 100; }));
+$('#pfItemBlur').addEventListener('input', (e) => editItem((it) => { it.blur = Number(e.target.value); }));
+
+// Lasso blur: with the button on, a loop drawn on the photo blurs what is inside it. The blur is an item
+// like a sticker, so it can be moved, resized, turned, masked and deleted afterwards.
+function setLasso(on) {
+  P.lasso = on && !!curPhoto();
+  P.draft = null;
+  $('#pfAddBlur').classList.toggle('on', P.lasso);
+  $('#pfCanvas').classList.toggle('lasso', P.lasso);
+  $('#pfItemHint').textContent = P.lasso ? 'Draw a loop on the photo around what to blur. Esc cancels.' : 'Stickers and blurs go on top of the look, on this photo only.';
+  if (P.lasso) { P.sel = null; P.mask = null; }
+  if (curPhoto()) itemsChanged();
+}
+$('#pfAddBlur').onclick = () => setLasso(!P.lasso);
 $('#pfItemDup').onclick = () => { const it = selItem(); if (it) addItem({ ...it, x: Math.min(0.95, it.x + 0.04), y: Math.min(0.95, it.y + 0.04) }); };
 $('#pfItemDel').onclick = deleteItem;
 $('#pfItemMask').onclick = () => {
@@ -1192,6 +1214,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteItem(); }
   else if (e.key === 'Escape') { P.sel = null; itemsChanged(); }
 });
+document.addEventListener('keydown', (e) => { if (isPhotosTab() && P.lasso && e.key === 'Escape') setLasso(false); });
 
 // On the picture, a press on a sticker picks it up; anywhere else it shows the original for as long as it is held.
 const pfStage = $('#pfCanvas');
@@ -1201,6 +1224,15 @@ function stageAt(e) {
   const x = (e.clientX - r.left) * pfStage.width / r.width, y = (e.clientY - r.top) * pfStage.height / r.height;
   return { x, y, hit: p && !P.comparing ? Stickers.itemAt(p.items, selItem(), x, y, pfStage.width, pfStage.height, screenUnit(pfStage), masking()) : null };
 }
+Lasso.capture(pfStage, (e) => { const at = stageAt(e); return [at.x, at.y]; }, () => P.lasso && !!curPhoto(), {
+  draw: (pts) => { P.draft = pts; drawPreview(true); },
+  done: (pts) => {
+    const u = screenUnit(pfStage), W = pfStage.width, H = pfStage.height;
+    const sh = pts && Lasso.shape(pts.map((p) => [clamp(p[0], 0, W), clamp(p[1], 0, H)]), 3 * u, 10 * u);
+    setLasso(false);
+    if (sh) addItem({ type: 'blur', poly: sh.poly, aspect: sh.w / sh.h, size: sh.h / Math.min(W, H), blur: Lasso.DEFAULT, x: sh.cx / W, y: sh.cy / H });
+  },
+});
 pfStage.addEventListener('pointerdown', (e) => {
   if (e.button) return;
   const at = stageAt(e);
@@ -1226,7 +1258,7 @@ for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 }
 pfStage.addEventListener('wheel', (e) => { // over a sticker the wheel resizes it
   const at = stageAt(e);
-  if (!at.hit) return;
+  if (!at.hit || P.lasso) return;
   e.preventDefault();
   if (masking() && at.hit.it.id === P.sel) return; // its size is locked while its mask is being set
   P.sel = at.hit.it.id;

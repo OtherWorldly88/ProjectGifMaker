@@ -345,6 +345,12 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn, body:
 .ve-ph { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; z-index: 4; }
 @media (max-width: 1100px) { .ve-top { grid-template-columns: 1fr; } }
 .ve-clip.text { background: #4a3a5c; border-style: solid; }
+.ve-clip.blur { background: #2f5560; border-style: solid; }
+/* While a lasso blur's loop is being drawn. */
+.ov-layer.lasso, .ov-layer.lasso .ov-sel, #pfCanvas.lasso, #veCanvas.lasso { cursor: crosshair !important; }
+.ov-blur { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+.ov-blur input { accent-color: var(--accent); width: 120px; }
+.ov-blur output { min-width: 24px; text-align: right; font-variant-numeric: tabular-nums; }
 #veTextTools { margin-bottom: 12px; }
 #veTextTools textarea { width: 100%; }
 #veStickerPick { margin-bottom: 10px; }
