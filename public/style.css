@@ -308,7 +308,9 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn, body:
 .fx-panel summary .panel-head { margin: 0; }
 
 /* video editor */
-.ve-top { display: grid; grid-template-columns: 250px minmax(0, 1fr) 300px; gap: 20px; align-items: start; }
+.ve-top { display: grid; grid-template-columns: 250px minmax(0, 1fr) 300px; grid-template-rows: auto 1fr; grid-template-areas: "bin centre side" "tl tl side"; gap: 20px; align-items: start; }
+.ve-binpanel { grid-area: bin; } .ve-centre { grid-area: centre; } .ve-side { grid-area: side; }
+.ve-tlpanel { grid-area: tl; min-width: 0; } /* under the media and the picture, beside the settings */
 .ve-binpanel { margin-bottom: 0; }
 .ve-bin { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; }
 .ve-media { display: flex; align-items: center; gap: 8px; padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); cursor: grab; }
@@ -324,7 +326,7 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn, body:
 .ve-len input { width: 80px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 .ve-zoom { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .ve-zoom input { accent-color: var(--accent); width: 120px; }
-.ve-tlpanel { margin-top: 20px; }
+.ve-tlpanel { margin: 0; }
 .ve-tl { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: #121316; }
 .ve-tlinner { position: relative; user-select: none; touch-action: none; min-width: 100%; }
 .ve-row { display: flex; border-bottom: 1px solid var(--line); }
@@ -343,7 +345,7 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn, body:
 .ve-clip b[data-h="l"] { left: 0; } .ve-clip b[data-h="r"] { right: 0; }
 .ve-clip.on b { background: var(--accent); }
 .ve-ph { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; z-index: 4; }
-@media (max-width: 1100px) { .ve-top { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .ve-top { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "bin" "centre" "tl" "side"; } }
 .ve-clip.text { background: #4a3a5c; border-style: solid; }
 .ve-clip.blur { background: #2f5560; border-style: solid; }
 /* While a lasso blur's loop is being drawn. */

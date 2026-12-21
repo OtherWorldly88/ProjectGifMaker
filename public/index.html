@@ -713,23 +713,23 @@
           </div>
         </div>
       </div>
-    </div>
 
-    <div class="panel ve-tlpanel">
-      <div class="transport" style="margin-top:0">
-        <span class="panel-head" style="margin:0">Timeline</span>
-        <span class="spacer"></span>
-        <button id="veAddText" class="ghost" title="Adds a caption at the playhead, on the top track">+ Caption</button>
-        <button id="veAddSticker" class="ghost">+ Sticker</button>
-        <button id="veAddBlur" class="ghost" title="Draw a loop on the picture around something to blur it. The blur goes on the top track, covers the video under it and follows what it was drawn around.">+ Lasso blur</button>
-        <button id="veAddV" class="ghost" title="Adds a video track above the others; what is on it is drawn over the tracks below">+ Video track</button>
-        <button id="veAddA" class="ghost">+ Sound track</button>
-        <label class="ve-zoom">Zoom <input type="range" id="veZoom" min="8" max="240" value="60"></label>
+      <div class="panel ve-tlpanel">
+        <div class="transport" style="margin-top:0">
+          <span class="panel-head" style="margin:0">Timeline</span>
+          <span class="spacer"></span>
+          <button id="veAddText" class="ghost" title="Adds a caption at the playhead, on the top track">+ Caption</button>
+          <button id="veAddSticker" class="ghost">+ Sticker</button>
+          <button id="veAddBlur" class="ghost" title="Draw a loop on the picture around something to blur it. The blur goes on the top track, covers the video under it and follows what it was drawn around.">+ Lasso blur</button>
+          <button id="veAddV" class="ghost" title="Adds a video track above the others; what is on it is drawn over the tracks below">+ Video track</button>
+          <button id="veAddA" class="ghost">+ Sound track</button>
+          <label class="ve-zoom">Zoom <input type="range" id="veZoom" min="8" max="240" value="60"></label>
+        </div>
+        <div class="sticker-pick" id="veStickerPick" hidden></div>
+        <div class="ve-tl" id="veTl"><div id="veTlInner" class="ve-tlinner"></div></div>
+        <p id="veEmpty" class="hint">Press + on a file, or drag it onto a track. Higher video tracks are drawn over lower ones.</p>
+        <p class="hint">Drag clips to move or reorder them, drag their ends to trim. Keys: Space play, S split, Delete remove, ← → step one frame (Shift for 1 s).</p>
       </div>
-      <div class="sticker-pick" id="veStickerPick" hidden></div>
-      <div class="ve-tl" id="veTl"><div id="veTlInner" class="ve-tlinner"></div></div>
-      <p id="veEmpty" class="hint">Press + on a file, or drag it onto a track. Higher video tracks are drawn over lower ones.</p>
-      <p class="hint">Drag clips to move or reorder them, drag their ends to trim. Keys: Space play, S split, Delete remove, ← → step one frame (Shift for 1 s).</p>
     </div>
   </section>
  </div>
