@@ -348,6 +348,8 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn, body:
 @media (max-width: 1100px) { .ve-top { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "bin" "centre" "tl" "side"; } }
 .ve-clip.text { background: #4a3a5c; border-style: solid; }
 .ve-clip.blur { background: #2f5560; border-style: solid; }
+/* A clip that morphs in from the one before it. */
+.ve-clip.join::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 12px; z-index: 1; pointer-events: none; background: linear-gradient(135deg, var(--accent) 50%, transparent 50%); opacity: .85; }
 /* While a lasso blur's loop is being drawn. */
 .ov-layer.lasso, .ov-layer.lasso .ov-sel, #pfCanvas.lasso, #veCanvas.lasso { cursor: crosshair !important; }
 .ov-blur { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
@@ -366,6 +368,22 @@ body:not([data-tab="gif"]) .file-info, body:not([data-tab="gif"]) #newBtn, body:
 .ve-wrap .crop-box [data-c="nw"], .ve-wrap .crop-box [data-c="ne"], .ve-wrap .crop-box [data-c="sw"], .ve-wrap .crop-box [data-c="se"] { margin: 7px; }
 .ve-wrap .crop-box [data-c="n"], .ve-wrap .crop-box [data-c="s"] { margin: 7px 0; }
 .ve-wrap .crop-box [data-c="e"], .ve-wrap .crop-box [data-c="w"] { margin: 0 7px; }
+
+/* GIFs tab: the clips the working video is joined from */
+.clips { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.clip-head { display: flex; align-items: center; gap: 10px; }
+.clip-head .spacer { flex: 1; }
+.clip-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.clip-list:empty { display: none; }
+.clip-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.clip-row b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.clip-row small { color: var(--muted); white-space: nowrap; flex: 1; font-variant-numeric: tabular-nums; }
+.clip-row .ghost { padding: 2px 8px; }
+.clip-join { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-left: 14px; border-left: 2px solid var(--line); margin-left: 12px; }
+.clip-join .chips { margin: 0; }
+.clips.busy .clip-list { opacity: .55; pointer-events: none; }
+.clips .hint { margin: 8px 0 0; }
+.clips .hint:empty { display: none; }
 
 /* photos to GIF */
 .sq-rows { display: grid; gap: 10px; }

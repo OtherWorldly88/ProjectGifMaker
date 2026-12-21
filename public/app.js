@@ -107,7 +107,9 @@ function upload(file) {
 }
 window.gifMakerUpload = upload;
 
-function openVideo(resp, file) {
+function openVideo(resp, file, keepClips) {
+  // The clips the working video is made of: to begin with just this file. More can be added and joined (see "clips" below).
+  if (!keepClips) S.clips = [{ id: resp.id, name: resp.name, dur: resp.info.duration, w: resp.info.width, h: resp.info.height, fps: resp.info.fps, from: 0, to: resp.info.duration, morph: 0, resp, file }];
   S.video = resp;
   S.info = resp.info;
   S.model = null; S.models = {}; S.choice = null; S.choiceManual = false; S.analysisError = null;
@@ -142,8 +144,120 @@ function openVideo(resp, file) {
   renderOverlay();
   loadThumbs();
   renderOptions();
+  renderClips();
   scheduleAnalysis(0);
 }
+
+// ---------- clips ----------
+// The GIF is made from one working video. Adding more clips joins them, in order, into a new working
+// video on the server (the same renderer as the Video editor), which then opens here in place of the
+// first one. Each join is a straight cut or a morph, and "Find the best spot" trims the two clips to
+// where they look most alike.
+
+const CLIP_JOINS = [[0, 'Cut'], [0.3, 'Morph 0.3 s'], [0.6, '0.6 s'], [1, '1 s'], [1.5, '1.5 s']];
+const clipWhole = (c) => c.from < 0.02 && c.to > c.dur - 0.02;
+
+function renderClips() {
+  const list = S.clips || [], busy = !!S.clipBusy;
+  $('#clips').classList.toggle('busy', busy);
+  $('#clipList').innerHTML = list.length < 2 && list.every(clipWhole) ? '' : list.map((c, i) => `${i ? `
+    <div class="clip-join" data-i="${i}">
+      <div class="chips">${CLIP_JOINS.map(([v, l]) => `<button data-morph="${v}" class="${v === c.morph ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <button class="ghost" data-find="1" title="Trims the end of the clip above and the start of the one below to the two moments that look most alike">Find the best spot</button>
+    </div>` : ''}
+    <div class="clip-row" data-i="${i}">
+      <b>${i + 1}. ${esc(c.name)}</b>
+      <small>${clipWhole(c) ? fmtTime(c.dur) : `${fmtTime(c.from)} – ${fmtTime(c.to)} of ${fmtTime(c.dur)}`}</small>
+      ${clipWhole(c) ? '' : '<button class="ghost" data-whole="1" title="Use the whole clip again">Whole clip</button>'}
+      ${i ? '<button class="ghost" data-up="1" title="Move earlier">↑</button>' : ''}
+      ${list.length > 1 ? '<button class="ghost" data-del="1" title="Remove this clip">×</button>' : ''}
+    </div>`).join('');
+  $('#clipMsg').textContent = S.clipBusy || S.clipMsg || (list.length > 1 ? 'Changing the clips starts the selection, crop and captions afresh, so set the clips up first.' : '');
+  $('#clipMsg').classList.toggle('error', !busy && !!S.clipError);
+}
+
+function clipSay(msg, error) { S.clipMsg = msg; S.clipError = !!error; renderClips(); }
+
+// Makes the working video from the clips as they now are, and opens it.
+async function joinClips(note = '') {
+  const list = S.clips, first = list[0], tok = S.clipTok = (S.clipTok || 0) + 1;
+  S.clipMsg = note; S.clipError = false;
+  if (list.length === 1 && clipWhole(first)) { openVideo(first.resp, first.file, true); return; }
+  const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+  const k = Math.min(1, 1920 / Math.max(first.w, first.h)), w = even(first.w * k), h = even(first.h * k), shape = w / h;
+  let at = 0;
+  const clips = list.map((c, i) => {
+    const m = c.w / c.h, o = { media: c.id, start: at, in: c.from, dur: c.to - c.from, layer: 0, muted: true, morph: i && c.morph ? c.morph : undefined,
+      box: { x: 0.5, y: 0.5, w: m > shape ? 1 : m / shape, h: m > shape ? shape / m : 1 } }; // the whole clip, with bars where its shape differs from the first
+    at += o.dur;
+    return o;
+  });
+  vid.pause();
+  S.clipBusy = 'Joining the clips…';
+  renderClips();
+  try {
+    const r = await runJob('/api/edit/render', { w, h, fps: clamp(Math.round(first.fps), 10, 60), bg: '#000000', quality: 'high', clips }, (j) => {
+      S.clipBusy = `${j.message || 'Joining the clips'}… ${Math.round(j.progress * 100)}%`;
+      renderClips();
+    }, () => S.clipTok === tok && S.clips === list);
+    S.clipBusy = '';
+    openVideo({ id: r.id, name: list.length > 1 ? `${list.length} clips joined` : first.name, info: r.info, encoders: r.encoders, playUrl: r.playUrl }, { size: r.size, lastModified: Date.now(), name: r.name }, true);
+  } catch (e) {
+    if (e.message === 'superseded') return;
+    S.clipBusy = '';
+    clipSay('Could not join the clips: ' + e.message, true);
+  }
+}
+
+async function addClips(files) {
+  if (!S.video || S.clipBusy || S.encoding) return;
+  const list = S.clips, failed = [];
+  for (const [i, file] of files.entries()) {
+    S.clipBusy = `Adding ${files.length > 1 ? `${i + 1} of ${files.length}: ` : ''}${file.name}…`;
+    renderClips();
+    try {
+      const res = await fetch('/api/upload?name=' + encodeURIComponent(file.name), { method: 'POST', body: file });
+      const r = await res.json().catch(() => ({ error: 'Unexpected response from the server' }));
+      if (!res.ok) throw new Error(r.error || res.statusText);
+      list.push({ id: r.id, name: r.name, dur: r.info.duration, w: r.info.width, h: r.info.height, fps: r.info.fps, from: 0, to: r.info.duration, morph: 0, resp: r, file });
+    } catch (e) {
+      failed.push(`${file.name} (${e.message})`);
+    }
+  }
+  S.clipBusy = '';
+  if (S.clips !== list) return; // another video was opened meanwhile
+  const note = failed.length ? `Could not add ${failed.join(', ')}` : '';
+  if (list.length > 1) await joinClips(note); else clipSay(note, true);
+}
+$('#clipAdd').addEventListener('change', (e) => { addClips([...e.target.files]); e.target.value = ''; });
+
+$('#clipList').addEventListener('click', async (e) => {
+  const row = e.target.closest('[data-i]'), d = e.target.dataset;
+  if (!row || S.clipBusy || S.encoding) return;
+  const list = S.clips, i = Number(row.dataset.i), c = list[i];
+  if (d.morph != null) { if (c.morph === Number(d.morph)) return; c.morph = Number(d.morph); return joinClips(); }
+  if (d.whole) { c.from = 0; c.to = c.dur; return joinClips(); }
+  if (d.del) { list.splice(i, 1); return joinClips(); }
+  if (d.up) { list.splice(i - 1, 0, list.splice(i, 1)[0]); return joinClips(); }
+  if (d.find) {
+    const a = list[i - 1];
+    S.clipBusy = 'Looking for the best spot…';
+    renderClips();
+    try {
+      const r = await runJob('/api/joinfind', { a: { media: a.id, from: a.from, to: a.to }, b: { media: c.id, from: c.from, to: c.to } }, null, () => S.clips === list);
+      const cutA = Math.max(0, a.to - r.aEnd), cutB = Math.max(0, r.bStart - c.from);
+      a.to -= cutA; c.from += cutB;
+      S.clipBusy = '';
+      const note = (cutA + cutB < 0.02 ? 'The cut was already at the best spot' : `Cut moved: ${cutA.toFixed(2)} s off the end of clip ${i}, ${cutB.toFixed(2)} s off the start of clip ${i + 1}`) +
+        (r.seam <= r.step * 1.5 ? ' — a close match, even a straight cut should pass.' : r.seam <= r.step * 4 ? ' — a fair match; a short Morph will hide the seam.' : ' — the closest there is, but the two differ a lot. A longer Morph will help.');
+      if (cutA + cutB < 0.02) return clipSay(note);
+      return joinClips(note);
+    } catch (err) {
+      S.clipBusy = '';
+      if (err.message !== 'superseded') clipSay('Could not look for a spot: ' + err.message, true);
+    }
+  }
+});
 
 // If the browser can't decode this file (e.g. some HEVC / MKV), fall back to a server-made preview copy.
 let proxyTried = false;
@@ -2240,6 +2354,7 @@ function resetToDrop() {
   S.analysisToken++;
   clearTimeout(analysisTimer);
   S.video = null; S.info = null; S.model = null; S.stale = false; S.analyzing = false;
+  S.clips = null; S.clipBusy = ''; S.clipMsg = '';
   $('#work').hidden = true;
   $('#seqBack').hidden = true;
   $('#drop').hidden = false;

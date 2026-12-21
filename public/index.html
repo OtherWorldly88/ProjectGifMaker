@@ -78,6 +78,15 @@
         <div class="playhead" id="ovPh"></div>
       </div>
       <div class="tl-labels"><span id="va"></span><span id="vb"></span></div>
+      <div class="clips" id="clips">
+        <div class="clip-head">
+          <span class="panel-head" style="margin:0">Clips</span>
+          <span class="spacer"></span>
+          <label class="btn" title="Adds more videos or GIFs after this one. They are joined into one clip to make the GIF from.">+ Add clip<input type="file" id="clipAdd" accept="video/*,image/gif,.mkv,.mov,.avi,.webm,.ts" multiple hidden></label>
+        </div>
+        <div id="clipList" class="clip-list"></div>
+        <p id="clipMsg" class="hint"></p>
+      </div>
 
       <div class="selrow">
         <label>Start <input id="inStart" type="text" inputmode="decimal"></label>
@@ -667,6 +676,12 @@
               <button id="veMask" class="ghost" title="Hides part of this clip from any side. The rest stays where it is, at the size it is.">Mask</button>
               <button id="veMaskReset" class="ghost" hidden>Clear mask</button>
               <span id="veMaskInfo" class="tool-info"></span>
+            </div>
+            <div id="veJoinTools" hidden>
+              <div class="panel-head section">Transition from the clip before</div>
+              <div class="chips" id="veJoin" style="margin-left:0"></div>
+              <div class="ce-row" style="margin-top:10px"><button id="veJoinFind" class="ghost" title="Trims the end of the clip before and the start of this one to the two moments that look most alike">Find the best spot</button></div>
+              <p id="veJoinInfo" class="hint"></p>
             </div>
           </div>
           <div id="veSoundTools">

@@ -419,22 +419,42 @@ function sizeCanvas() {
 
 const activeAt = (c, t) => t >= c.start && t < endOf(c);
 
+// Morph transitions. A clip can morph in from the clip that ends where it starts on its track. For the
+// length of the transition, centred on the cut, the outgoing clip runs on past its end and the incoming
+// one starts early. The export reshapes one into the other; here they are simply faded, to show the timing.
+const JOINS = [[0, 'Cut'], [0.3, 'Morph 0.3 s'], [0.6, '0.6 s'], [1, '1 s'], [1.5, '1.5 s']];
+const morphable = (c) => c.media.kind === 'video' || c.media.kind === 'image';
+const prevOf = (c) => (morphable(c) && E.clips.find((o) => o !== c && o.track === c.track && morphable(o) && Math.abs(endOf(o) - c.start) < 0.02)) || null;
+function joinOf(c) { // { a: the clip it morphs from, half: half the transition's length }
+  const a = c.morph ? prevOf(c) : null;
+  return a ? { a, half: Math.min(c.morph, a.dur, c.dur) / 2 } : null;
+}
+// When a clip's picture is on screen: its own time, and the transitions at either end.
+function shownSpan(c) {
+  if (!morphable(c)) return [c.start, endOf(c)];
+  const j = joinOf(c);
+  let hi = endOf(c);
+  for (const o of E.clips) { if (o.morph && o.track === c.track && o !== c) { const q = joinOf(o); if (q && q.a === c) hi += q.half; } }
+  return [c.start - (j ? j.half : 0), hi];
+}
+const shownAt = (c, t) => { const s = shownSpan(c); return t >= s[0] && t < s[1]; };
+
 // Keeps every clip's player where the timeline says it should be.
 function sync() {
   for (const c of E.clips) {
-    const live = activeAt(c, E.t);
+    const span = shownSpan(c), live = E.t >= span[0] && E.t < span[1];
     if (!live && !c.el) continue;
     const el = playerOf(c);
     if (!el) continue;
     if (!live) {
       if (!el.paused) el.pause();
       // A clip about to start is wound to its first frame, so it begins without a hitch.
-      const ahead = c.start - E.t;
-      if (E.playing && ahead > 0 && ahead < 1 && Math.abs(el.currentTime - c.in) > 0.05 && !el.seeking) el.currentTime = c.in;
+      const ahead = span[0] - E.t, first = Math.max(0, c.in - (c.start - span[0]));
+      if (E.playing && ahead > 0 && ahead < 1 && Math.abs(el.currentTime - first) > 0.05 && !el.seeking) el.currentTime = first;
       continue;
     }
-    const want = c.in + (E.t - c.start);
-    el.muted = c.muted || c.volume <= 0;
+    const want = clamp(c.in + (E.t - c.start), 0, Math.max(0, c.media.dur - 0.04));
+    el.muted = c.muted || c.volume <= 0 || !activeAt(c, E.t); // its sound keeps to its own time
     el.volume = clamp(c.volume, 0, 1);
     if (E.playing) {
       if (el.paused) { if (Math.abs(el.currentTime - want) > 0.08) el.currentTime = want; el.play().catch(() => {}); }
@@ -506,8 +526,9 @@ function draw(now) {
   const cx = px;
   cx.fillStyle = E.bg;
   cx.fillRect(0, 0, W, H);
-  const live = E.clips.filter((c) => c.media.kind !== 'audio' && activeAt(c, E.t)).sort((a, b) => layerOf(a) - layerOf(b));
+  const live = E.clips.filter((c) => c.media.kind !== 'audio' && shownAt(c, E.t)).sort((a, b) => layerOf(a) - layerOf(b) || a.start - b.start);
   for (const c of live) {
+    const jn = joinOf(c), into = jn ? clamp((E.t - (c.start - jn.half)) / (2 * jn.half), 0, 1) : 1; // how far a clip that is morphing in has come
     const src = isStill(c) ? c.media.img : c.el;
     const b = boxPx(c, W, H);
     if (isBlur(c)) { // blurs what the tracks below have put inside its outline
@@ -527,6 +548,7 @@ function draw(now) {
       cx.save();
       if (hid && c === masking) { cx.globalAlpha = 0.25; paint(); cx.globalAlpha = 1; } // while masking, the hidden part stays faintly visible
       if (hid) { cx.beginPath(); cx.rect(b.x + b.w * mk.l, b.y + b.h * mk.t, b.w * (1 - mk.l - mk.r), b.h * (1 - mk.t - mk.b)); cx.clip(); }
+      cx.globalAlpha = into * into * (3 - 2 * into);
       paint();
       cx.restore();
     } else if (!c.media.playable) {
@@ -706,7 +728,7 @@ function renderTl() {
     <div class="ve-row ${tr.kind}">
       <span class="ve-rowhead">${trackName(tr)}</span>
       <div class="ve-lane" data-track="${tr.id}" style="width:${W}px">${onTrack(tr.id).map((c) => `
-        <div class="ve-clip ${c.media.kind === 'text' ? 'image text' : isBlur(c) ? 'image blur' : c.media.kind}${c.id === E.sel ? ' on' : ''}" data-clip="${c.id}" style="left:${c.start * E.pps}px;width:${Math.max(4, c.dur * E.pps)}px;${
+        <div class="ve-clip ${c.media.kind === 'text' ? 'image text' : isBlur(c) ? 'image blur' : c.media.kind}${c.id === E.sel ? ' on' : ''}${joinOf(c) ? ' join' : ''}" data-clip="${c.id}" style="left:${c.start * E.pps}px;width:${Math.max(4, c.dur * E.pps)}px;${
   c.media.thumb ? `background-image:url(${c.media.thumb})` : ''}">
           <b data-h="l"></b><span>${esc(c.media.name)}</span><b data-h="r"></b>
         </div>`).join('')}
@@ -846,7 +868,7 @@ function renderSide() {
   $('#veClipName').textContent = c ? c.media.name : 'Click a clip on the timeline or in the picture to adjust it.';
   $('#veClipName').classList.toggle('hint', !c);
   if (E.lasso) $('#veClipName').textContent = 'Draw a loop on the picture around what to blur. Esc cancels.';
-  if (!c) for (const id of ['#vePicTools', '#veSoundTools', '#veLenRow', '#veTextTools', '#veBlurTools']) $(id).hidden = true;
+  if (!c) for (const id of ['#vePicTools', '#veSoundTools', '#veLenRow', '#veTextTools', '#veBlurTools', '#veJoinTools']) $(id).hidden = true;
   $('#veClipInfo').textContent = '';
   if (c) {
     $('#vePicTools').hidden = !pic;
@@ -873,6 +895,17 @@ function renderSide() {
       chips('#veStyle', [['outline', 'Outline'], ['box', 'Box'], ['plain', 'Plain']], it.style, 'style');
       $('#veColors').innerHTML = COLORS.map((col) => `<button data-color="${col}" class="${col === it.color ? 'on' : ''}" style="background:${col}"></button>`).join('') +
         `<input type="color" id="veColor" value="${it.color}" title="Any colour">`;
+    }
+    const before = prevOf(c);
+    $('#veJoinTools').hidden = !before;
+    if (before) {
+      chips('#veJoin', JOINS, c.morph || 0, 'join');
+      const busy = E.finding === c.id;
+      $('#veJoinFind').disabled = !!E.finding;
+      $('#veJoinFind').textContent = busy ? 'Looking…' : 'Find the best spot';
+      $('#veJoinInfo').textContent = busy ? 'Comparing the end of the clip before with the start of this one…' : c.joinMsg ||
+        (c.morph ? 'The end of the clip before is reshaped into the start of this one. The preview shows it as a plain fade; the export has the real morph.'
+          : 'Morph reshapes the end of the clip before into the start of this one. Find the best spot moves the cut to where the two look most alike.');
     }
     $('#veCropRow').hidden = !pic || text || blur;
     const cropping = E.cropping === c.id;
@@ -958,6 +991,35 @@ $('#veUnfollow').onclick = () => {
   changed();
 };
 $('#veAddBlur').onclick = () => setLasso(!E.lasso);
+$('#veJoin').addEventListener('click', (e) => { const c = selClip(); if (c && e.target.dataset.join != null) { c.morph = Number(e.target.dataset.join) || 0; c.joinMsg = ''; changed(); } });
+// Moves the cut between the clip before and this one to where the two look most alike: the end of the
+// first is trimmed back, the start of this one forward, and what follows on the track closes up.
+$('#veJoinFind').onclick = async () => {
+  const b = selClip(), a = b && prevOf(b);
+  if (!a || E.finding) return;
+  const range = (c) => ({ media: c.media.id, from: c.in, to: c.in + c.dur });
+  E.finding = b.id;
+  renderSide();
+  try {
+    const r = await runJob('/api/joinfind', { a: range(a), b: range(b) });
+    if (E.clips.includes(a) && E.clips.includes(b) && prevOf(b) === a) {
+      const cutA = clamp(a.in + a.dur - r.aEnd, 0, a.dur - MIN_DUR), cutB = clamp(r.bStart - b.in, 0, b.dur - MIN_DUR), was = endOf(b);
+      a.dur -= cutA;
+      if (b.media.kind !== 'image') b.in += cutB;
+      b.dur -= cutB;
+      b.start = endOf(a);
+      for (const o of onTrack(b.track, b)) if (o.start >= was - 0.02) o.start -= was - endOf(b);
+      E.t = b.start;
+      const gone = cutA + cutB;
+      b.joinMsg = (gone < 0.02 ? 'The cut was already at the best spot' : `Cut moved: ${cutA.toFixed(2)} s off the end of the clip before, ${cutB.toFixed(2)} s off the start of this one`) +
+        (r.seam <= r.step * 1.5 ? ' — a close match, even a straight cut should pass.' : r.seam <= r.step * 4 ? ' — a fair match; a short Morph will hide the seam.' : ' — the closest there is, but the two differ a lot. A longer Morph will help.');
+    }
+  } catch (e) {
+    b.joinMsg = 'Could not look for a spot: ' + e.message;
+  }
+  E.finding = null;
+  changed();
+};
 $('#veCentre').onclick = () => { const c = selClip(); if (c) { c.x = c.y = 0.5; c.scale = 1; changed(); } };
 $('#veLen').addEventListener('change', (e) => {
   const c = selClip();
@@ -1136,7 +1198,7 @@ async function project() {
     return o;
   };
   return { w, h, fps: FPS, bg: E.bg, fx: await buildFx(), clips: E.clips.map((c) => ({ media: c.media.id, start: c.start, in: c.in, dur: c.dur, layer: layerOf(c),
-    volume: c.volume, muted: c.muted, box: c.media.kind === 'audio' ? undefined : boxOf(c), crop: isCropped(c) ? c.crop : undefined, mask: isMasked(c) ? c.mask : undefined,
+    volume: c.volume, muted: c.muted, morph: joinOf(c) ? c.morph : undefined, box: c.media.kind === 'audio' ? undefined : boxOf(c), crop: isCropped(c) ? c.crop : undefined, mask: isMasked(c) ? c.mask : undefined,
     ...(isBlur(c) ? blurOf(c) : null) })) };
 }
 

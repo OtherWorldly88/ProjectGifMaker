@@ -64,6 +64,7 @@ Drop in a video or an existing GIF, pick a moment, set a size budget, and get th
 - Keyframes animate size, angle and position over time.
 - **Follow motion** makes an item ride on something moving in the video. You can pin the target on several frames and hide the item where the target is lost.
 - **Lasso blur**: draw a loop around something to blur what is inside it. The blur follows what it was drawn around through the whole selection, and is an item like any other: set its strength, move, resize, mask, time, fade and keyframe it, and correct the path by dragging it back onto the target.
+- **More clips**: **+ Add clip** under the timeline adds more videos or GIFs after the first. They are joined, in order, into one clip to make the GIF from. Each join is a straight cut or a **Morph** (the end of one clip is reshaped into the start of the next), and **Find the best spot** trims the two clips to the moments where they look most alike.
 - The sticker set includes **Censored** bars, a stamp, hazard tape, a plain black bar and a block of mosaic.
 
 ### Filters
@@ -156,6 +157,7 @@ Arrange videos, pictures and sounds on a timeline and export an MP4 with sound.
 - **Sound**: volume and mute for each clip and each sound.
 - **Captions and stickers**: added at the playhead as clips on the top track, so they are trimmed, moved and split like anything else. Captions have the same fonts, styles and colours as in the GIFs tab; stickers are the same emoji and drawn set.
 - **Lasso blur**: draw a loop on the picture to blur what is inside it. The blur is a clip on the top track that blurs everything on the tracks below it; it covers the video it was drawn on from start to finish and follows what it was drawn around. Follow again from any frame after moving things, or split the blur and follow each part on its own.
+- **Morph transition**: select a clip that follows straight on from another on its track and pick a Morph length under *Transition from the clip before*. The export reshapes the end of the first clip into the start of the second (the preview shows a plain fade). **Find the best spot** moves the cut to where the two clips look most alike.
 - **Filters**: the looks, effects, adjustments and Natural fix from the Photo filters tab, applied over the whole picture with a live preview. Film grain makes the MP4 much larger.
 - **Export**: saves an MP4 (H.264 with AAC sound, 30 frames per second), up to 10 minutes long.
 - **Open in GIFs** carries the finished edit to the GIFs tab to make a size-budgeted GIF from it.
@@ -165,7 +167,7 @@ Arrange videos, pictures and sounds on a timeline and export an MP4 with sound.
 
 | Path | What it is |
 | --- | --- |
-| `morph.js` | The Morph loop: measures movement between the end and start and builds the in-between frames |
+| `morph.js` | Morph: measures movement between two runs of frames and builds the in-between frames, for the Morph loop and for morph transitions between clips |
 | `server.js` | The server: uploads, analysis, loop finding, motion following and GIF encoding through ffmpeg and gifski |
 | `public/lasso.js` | Lasso blur: drawing the loop and blurring inside it, shared by the GIFs, Photo filters and Video editor tabs |
 | `public/app.js` | GIFs tab |

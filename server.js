@@ -647,6 +647,78 @@ async function findLoop(job, video, start, dur, crop) {
   return { ...out[0], step, picks: out };
 }
 
+// Looks for the best place to go from one clip to the next: the end of the first may move back and
+// the start of the second forward, to the two moments that look most alike, with the frames around
+// them alike too (so the motion carries on across the cut). `a` and `b` are { video, from, to }, the
+// part of each file in use. Works like findLoop: every pairing on tiny frames, the best on bigger ones.
+async function findJoin(job, a, b) {
+  const F = clamp(Math.min(a.video.info.fps || 30, b.video.info.fps || 30), 5, 30);
+  const W = 3, WT = [1, 2, 3, 4, 3, 2, 1];
+  const NW = 64, NH = 36, P = NW * NH * 3, CW = NW / 4, CH = NH / 4, Q = CW * CH * 3;
+  const reach = (c) => clamp((c.to - c.from) * 0.45, 0, 4); // how much of each clip may be given up
+  const ra = reach(a), rb = reach(b);
+  if (ra < 2 / F || rb < 2 / F) throw new Error('These clips are too short to look for a better cut.');
+  const read = async (video, t0, t1) => {
+    const still = video.kind === 'image';
+    const { stdout: px } = await run('ffmpeg', ['-v', 'error', ...(still ? ['-loop', '1', '-framerate', F.toFixed(3)] : ['-ss', t0.toFixed(3)]), '-t', (t1 - t0).toFixed(3),
+      '-i', video.path, '-vf', `fps=${F.toFixed(3)},scale=${NW}:${NH}:flags=area${still ? '' : tonemap(video.info)},format=rgb24`, '-f', 'rawvideo', 'pipe:1'], { job, collect: true });
+    const n = Math.floor(px.length / P), small = new Float32Array(n * Q);
+    for (let f = 0; f < n; f++) {
+      for (let y = 0; y < NH; y++) {
+        for (let x = 0; x < NW; x++) {
+          const o = f * P + (y * NW + x) * 3, q = f * Q + ((y >> 2) * CW + (x >> 2)) * 3;
+          small[q] += px[o] / 16; small[q + 1] += px[o + 1] / 16; small[q + 2] += px[o + 2] / 16;
+        }
+      }
+    }
+    return { px, small, n, t0 };
+  };
+  job.message = 'Reading frames';
+  const endA = a.video.kind === 'image' ? a.to : Math.min(a.video.info.duration, a.to + W / F);
+  const A = await read(a.video, Math.max(0, a.to - ra - W / F), endA);
+  const B = await read(b.video, Math.max(0, b.from - W / F), Math.min(b.video.kind === 'image' ? b.to : b.video.info.duration, b.from + rb + W / F));
+  job.message = 'Comparing frames';
+  const diff = (x, xi, y, yi, len) => {
+    let sum = 0;
+    for (let i = 0, xo = xi * len, yo = yi * len; i < len; i++) { const d = x[xo + i] - y[yo + i]; sum += d * d; }
+    return sum / len;
+  };
+  // How unlike the surroundings of frame e of the first clip and frame s of the second are.
+  const seam = (key, len, e, s) => {
+    let sum = 0, wt = 0;
+    for (let j = -W; j <= W; j++) {
+      if (e + j < 0 || e + j >= A.n || s + j < 0 || s + j >= B.n) continue;
+      sum += WT[j + W] * diff(A[key], e + j, B[key], s + j, len);
+      wt += WT[j + W];
+    }
+    return wt ? sum / wt : Infinity;
+  };
+  const e0 = Math.min(A.n - 1, Math.round((a.to - A.t0) * F)), s0 = Math.max(0, Math.round((b.from - B.t0) * F)); // the cut as it is now
+  const eLo = Math.max(1, e0 - Math.round(ra * F)), sHi = Math.min(B.n - 2, s0 + Math.round(rb * F));
+  // Among equally good cuts, the one that gives up least footage wins.
+  const lean = (e, s) => 1 + 0.2 * (e0 - e) / Math.max(1, e0 - eLo) + 0.2 * (s - s0) / Math.max(1, sHi - s0);
+  const rough = [];
+  for (let e = eLo; e <= e0; e++) {
+    for (let s = s0; s <= sHi; s++) rough.push({ e, s, score: (seam('small', Q, e, s) + 4) * lean(e, s) });
+    if (job.cancelled) throw new Error('cancelled');
+    job.progress = 0.3 + 0.6 * (e - eLo) / Math.max(1, e0 - eLo);
+    if (e % 8 === 0) await new Promise(setImmediate);
+  }
+  if (!rough.length) throw new Error('There is not enough footage around the cut to look for a better one.');
+  rough.sort((p, q) => p.score - q.score);
+  let best = null;
+  for (const c of rough.slice(0, 40)) {
+    const raw = seam('px', P, c.e, c.s), score = (raw + 4) * lean(c.e, c.s);
+    if (!best || score < best.score) best = { ...c, raw, score };
+  }
+  const now = Math.sqrt(seam('px', P, e0, s0));
+  let step = 0;
+  for (let i = 1; i < A.n; i++) step += diff(A.px, i, A.px, i - 1, P);
+  step = Math.sqrt(step / Math.max(1, A.n - 1));
+  return { aEnd: a.video.kind === 'image' ? a.to - (e0 - best.e) / F : A.t0 + best.e / F, bStart: b.video.kind === 'image' ? b.from + (best.s - s0) / F : B.t0 + best.s / F,
+    seam: Math.sqrt(best.raw), before: now, step };
+}
+
 // Follows a point through the selection so a sticker can ride on it. Works on small colour frames:
 // a patch around the point is searched for in each next frame and slowly refreshed, so gradual
 // changes in appearance are tolerated. The user can pin the target on several frames ("fix
@@ -1104,6 +1176,7 @@ async function parseEdit(body) {
     }
     if (kind !== 'audio') {
       const b = c.box || {};
+      if (c.morph != null && c.blur == null) o.morph = num(c.morph, 0.1, 3, 'transition'); // morphs in from the clip before it on its track
       if (c.crop) { // how much is cut from each side of the clip's picture
         const k = ['l', 't', 'r', 'b'].map((n) => num(c.crop[n] || 0, 0, 0.96, 'crop'));
         if (k[0] + k[2] > 0.96 || k[1] + k[3] > 0.96) throw httpError(400, 'Bad crop');
@@ -1126,21 +1199,124 @@ async function parseEdit(body) {
     }
     p.clips.push(o);
   }
+  p.crf = body.quality === 'high' ? 12 : 18; // 'high' for a joined clip that is worked on further
   p.total = Math.max(...p.clips.map((c) => c.start + c.dur));
   if (!(p.total > 0.05)) throw httpError(400, 'There is nothing on the timeline yet.');
   if (p.total > MAX_EDIT) throw httpError(400, `Edits are limited to ${MAX_EDIT / 60} minutes.`);
   return p;
 }
 
+// How one clip's picture is cut, sized and placed on the canvas. Shared by the export itself and by
+// the pictures a morph is made from, so the two line up exactly.
+function clipPlace(c, p) {
+  const bw = Math.max(2, Math.round(c.box.w * p.w)), bh = Math.max(2, Math.round(c.box.h * p.h));
+  const x = Math.round(c.box.x * p.w - bw / 2), y = Math.round(c.box.y * p.h - bh / 2);
+  // A mask keeps only part of the clip's picture, which is then laid down where that part belongs.
+  const ml = c.mask ? Math.round(c.mask[0] * bw) : 0, mt = c.mask ? Math.round(c.mask[1] * bh) : 0;
+  const mw = c.mask ? Math.max(1, bw - ml - Math.round(c.mask[2] * bw)) : bw, mh = c.mask ? Math.max(1, bh - mt - Math.round(c.mask[3] * bh)) : bh;
+  const hide = c.mask ? `,crop=${mw}:${mh}:${ml}:${mt}` : '';
+  const cut = c.crop ? `crop=iw*${(1 - c.crop[0] - c.crop[2]).toFixed(5)}:ih*${(1 - c.crop[1] - c.crop[3]).toFixed(5)}:iw*${c.crop[0].toFixed(5)}:ih*${c.crop[1].toFixed(5)},` : '';
+  const chain = `fps=${p.fps.toFixed(3)},${cut}scale=${bw}:${bh}:force_original_aspect_ratio=increase:flags=bicubic,crop=${bw}:${bh}${hide},setsar=1` +
+    (c.kind === 'video' ? tonemap(c.media.info) : '');
+  return { bw, bh, x, y, chain, px: x + ml, py: y + mt };
+}
+
+// Morph transitions. A clip marked `morph` is reshaped out of the clip that ends where it starts, on
+// the same track: for that long, centred on the cut, the two are bent towards each other and mixed
+// (see morph.js) instead of one simply replacing the other. The outgoing clip runs on past its end
+// and the incoming one starts before its beginning, using the footage either side of the cut; where
+// a file has no more footage there, its last or first picture is held.
+// The in-between pictures are made here, at the size of the whole canvas, and read by the export as
+// one more input that is laid over the two clips for the length of the transition. They are worked on
+// as the video's own brightness and colour values, never as RGB. For those to mean the same thing here
+// and in the export, both must settle on the same colour standard: when any clip says which one it
+// uses, both are pinned to BT.709 (`pin`, which ffmpeg then converts every clip to); when none does,
+// nothing is converted in either and the values pass straight through.
+async function prepareJoins(job, p) {
+  const F = p.fps, size = p.w * p.h * 3, made = [];
+  const pics = p.clips.filter((c) => c.kind !== 'audio' && !c.blur);
+  const joins = [];
+  for (const b of pics) {
+    if (!b.morph) continue;
+    const a = pics.find((c) => c !== b && c.layer === b.layer && Math.abs(c.start + c.dur - b.start) < 0.03);
+    const n = a ? Math.round(Math.min(b.morph, a.dur, b.dur) * F) : 0;
+    if (n >= 2) joins.push({ a, b, n });
+  }
+  let pin = '';
+  if (joins.length) {
+    for (const c of pics) {
+      if (c.kind !== 'video') continue;
+      if (c.media.csp === undefined) {
+        const { stdout } = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=color_space', '-of', 'csv=p=0', c.media.path], { collect: true });
+        c.media.csp = stdout.toString().trim().split(/[\r\n,]/)[0] || 'unknown';
+      }
+      if (c.media.info.hdr || !['unknown', 'unspecified', 'N/A'].includes(c.media.csp)) pin = ':color_spaces=bt709:color_ranges=tv';
+    }
+  }
+  try {
+    for (const [k, jn] of joins.entries()) {
+      const { a, b, n } = jn, half = n / (2 * F), len = n / F;
+      if (job) job.message = joins.length > 1 ? `Working out morph ${k + 1} of ${joins.length}` : 'Working out the morph';
+      // The window's pictures of one clip, laid on the background as in the export. `from` is where in the file they begin.
+      const grab = async (c, from) => {
+        const file = path.join(WORK, `mj-${newId()}.raw`);
+        made.push(file);
+        const at = clipPlace(c, p);
+        const input = c.kind === 'image' ? ['-loop', '1', '-framerate', F.toFixed(3), '-t', len.toFixed(3), '-i', c.media.path]
+          : ['-ss', Math.max(0, from).toFixed(3), '-t', (len + Math.min(0, from)).toFixed(3), '-i', c.media.path];
+        await withGraph(`color=c=0x${p.bg}:s=${p.w}x${p.h}:r=${F.toFixed(3)},format=yuv420p${pin}[bg];[0:v]${at.chain}[v];` +
+          `[bg][v]overlay=x=${at.px}:y=${at.py}:shortest=1,format=yuv444p`,
+          (fg) => run('ffmpeg', ['-v', 'error', '-y', ...input, ...fg, '-frames:v', String(n), '-f', 'rawvideo', file], { job }));
+        const have = Math.min(n, Math.floor((await fsp.stat(file)).size / size));
+        if (have < 1) throw new Error('Could not read the pictures for a morph transition.');
+        return { fd: await fsp.open(file, 'r'), have, lead: c.kind === 'image' ? 0 : Math.min(n - 1, Math.round(Math.max(0, -from) * F)) };
+      };
+      const A = await grab(a, a.in + a.dur - half), B = await grab(b, b.in - half);
+      const out = path.join(WORK, `mj-${newId()}.raw`);
+      made.push(out);
+      const fd = fs.openSync(out, 'w'), bufA = Buffer.allocUnsafe(size), bufB = Buffer.allocUnsafe(size), planes = Buffer.allocUnsafe(size), px = p.w * p.h;
+      try {
+        // Past the end of the outgoing file its last picture is held; before the start of the incoming one, its first.
+        // The file holds brightness and the two colour values as separate planes; morph.js wants them side by
+        // side per pixel, with brightness in the middle, where it counts most when movement is measured.
+        const read = (src, buf, i) => {
+          fs.readSync(src.fd.fd, planes, 0, size, clamp(i - src.lead, 0, src.have - 1) * size);
+          for (let j = 0, o = 0; j < px; j++, o += 3) { buf[o] = planes[2 * px + j]; buf[o + 1] = planes[j]; buf[o + 2] = planes[px + j]; }
+        };
+        const write = (pic) => {
+          for (let j = 0, o = 0; j < px; j++, o += 3) { planes[2 * px + j] = pic[o]; planes[j] = pic[o + 1]; planes[px + j] = pic[o + 2]; }
+          fs.writeSync(fd, planes);
+        };
+        await morph.morphEach(n, (i) => { read(A, bufA, i); read(B, bufB, i); return [bufA, bufB]; }, p.w, p.h, write, async (done) => {
+            if (job) { job.progress = 0.3 * (k + done) / joins.length; if (job.cancelled) throw new Error('cancelled'); }
+            await new Promise(setImmediate); // lets the server answer while this runs
+          });
+      } finally {
+        fs.closeSync(fd);
+        await A.fd.close(); await B.fd.close();
+      }
+      jn.file = out;
+      jn.at = b.start - half;
+    }
+  } catch (e) {
+    await Promise.all(made.map(rm));
+    throw e;
+  }
+  return { joins, files: made, pin };
+}
+
 async function renderEdit(job, p) {
   const args = [], parts = [], sounds = [];
   const F = p.fps.toFixed(3), T = p.total.toFixed(3);
+  const { joins, files: joinFiles, pin } = await prepareJoins(job, p);
+  const base = joins.length ? 0.3 : 0; // how much of the progress bar the morphs took
+  if (job) job.message = '';
   p.clips.forEach((c, i) => {
     if (c.kind === 'image') args.push('-loop', '1', '-framerate', F, '-t', c.dur.toFixed(3), '-i', c.media.path);
     else args.push('-ss', c.in.toFixed(3), '-t', c.dur.toFixed(3), '-i', c.media.path);
     c.input = i;
   });
-  parts.push(`color=c=0x${p.bg}:s=${p.w}x${p.h}:r=${F}:d=${T},format=yuv420p[b0]`);
+  parts.push(`color=c=0x${p.bg}:s=${p.w}x${p.h}:r=${F}:d=${T},format=yuv420p${pin}[b0]`);
   // Bottom track first; within a track, in the order they play.
   const pics = p.clips.filter((c) => c.kind !== 'audio').sort((a, b) => a.layer - b.layer || a.start - b.start);
   pics.forEach((c, k) => {
@@ -1158,15 +1334,17 @@ async function renderEdit(job, p) {
         `[zg${k}][zm${k}]alphamerge[za${k}];[zk${k}][za${k}]overlay=eof_action=pass,format=yuv420p[b${k + 1}]`);
       return;
     }
-    // A mask keeps only part of the clip's picture, which is then laid down where that part belongs.
-    const ml = c.mask ? Math.round(c.mask[0] * bw) : 0, mt = c.mask ? Math.round(c.mask[1] * bh) : 0;
-    const mw = c.mask ? Math.max(1, bw - ml - Math.round(c.mask[2] * bw)) : bw, mh = c.mask ? Math.max(1, bh - mt - Math.round(c.mask[3] * bh)) : bh;
-    const hide = c.mask ? `,crop=${mw}:${mh}:${ml}:${mt}` : '';
-    const cut = c.crop ? `crop=iw*${(1 - c.crop[0] - c.crop[2]).toFixed(5)}:ih*${(1 - c.crop[1] - c.crop[3]).toFixed(5)}:iw*${c.crop[0].toFixed(5)}:ih*${c.crop[1].toFixed(5)},` : '';
-    parts.push(`[${c.input}:v]fps=${F},${cut}scale=${bw}:${bh}:force_original_aspect_ratio=increase:flags=bicubic,crop=${bw}:${bh}${hide},setsar=1` +
-      `${c.kind === 'video' ? tonemap(c.media.info) : ''},setpts=PTS-STARTPTS+${c.start.toFixed(3)}/TB[v${k}]`);
-    parts.push(`[b${k}][v${k}]overlay=x=${x + ml}:y=${y + mt}:eof_action=pass:enable='between(t,${(c.start - 0.001).toFixed(3)},${(end - 0.001).toFixed(3)})'[b${k + 1}]`);
+    const at = clipPlace(c, p);
+    parts.push(`[${c.input}:v]${at.chain},setpts=PTS-STARTPTS+${c.start.toFixed(3)}/TB[v${k}]`);
+    const jn = joins.find((q) => q.b === c);
+    parts.push(`[b${k}][v${k}]overlay=x=${at.px}:y=${at.py}:eof_action=pass:enable='between(t,${(c.start - 0.001).toFixed(3)},${(end - 0.001).toFixed(3)})'[b${jn ? `j${k}` : k + 1}]`);
+    if (jn) { // the morph's pictures go over both clips, from before the cut to after it
+      jn.input = p.clips.length + joins.indexOf(jn);
+      parts.push(`[${jn.input}:v]${pin ? 'setparams=colorspace=bt709:range=tv,' : ''}format=yuv420p,setsar=1,setpts=PTS-STARTPTS+${jn.at.toFixed(3)}/TB[j${k}]`);
+      parts.push(`[bj${k}][j${k}]overlay=eof_action=pass:enable='between(t,${(jn.at - 0.001).toFixed(3)},${(jn.at + jn.n / p.fps - 0.001).toFixed(3)})'[b${k + 1}]`);
+    }
   });
+  for (const jn of joins) args.push('-f', 'rawvideo', '-pix_fmt', 'yuv444p', '-s', `${p.w}x${p.h}`, '-framerate', F, '-i', jn.file);
   p.clips.forEach((c) => {
     if (c.kind === 'image' || !c.media.hasAudio || c.muted || c.volume <= 0) return;
     const n = sounds.length;
@@ -1181,7 +1359,7 @@ async function renderEdit(job, p) {
   // Filters go over the finished picture, captions and all.
   let picture = `[b${pics.length}]`;
   if (p.fx) {
-    parts.push(`${picture}copy${fxGraph(p, p.w, p.h, p.clips.length)},format=yuv420p[vout]`);
+    parts.push(`${picture}copy${fxGraph(p, p.w, p.h, p.clips.length + joins.length)},format=yuv420p[vout]`);
     args.push(...fxInputs(p));
     picture = '[vout]';
   }
@@ -1189,17 +1367,19 @@ async function renderEdit(job, p) {
   const id = newId(), file = path.join(OUT, `${id}.mp4`);
   try {
     await withGraph(parts.join(';'), (fg) => run('ffmpeg', ['-v', 'error', '-y', ...args, ...fg, '-map', picture, '-map', '[aout]', '-t', T,
-      '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', F, '-c:a', 'aac', '-b:a', '192k',
+      '-c:v', 'libx264', '-preset', 'fast', '-crf', String(p.crf || 18), '-pix_fmt', 'yuv420p', '-r', F, '-c:a', 'aac', '-b:a', '192k',
       '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', file], {
       job,
       onStdout: (d) => {
         const m = /out_time_(?:us|ms)=(\d+)/.exec(d.toString());
-        if (m) job.progress = clamp(Number(m[1]) / 1e6 / p.total, 0, 0.99);
+        if (m) job.progress = base + (1 - base) * clamp(Number(m[1]) / 1e6 / p.total, 0, 0.99);
       },
     }));
   } catch (e) {
     await rm(file);
     throw e;
+  } finally {
+    await Promise.all(joinFiles.map(rm));
   }
   // Also kept as an upload, so the GIFs tab can open it.
   const info = await probe(file);
@@ -1435,7 +1615,22 @@ async function route(req, res) {
 
   if (post && p === '/api/edit/render') {
     const edit = await parseEdit(await readJson(req));
-    const job = createJob('edit', 'edit', (j) => renderEdit(j, edit));
+    const job = createJob('edit', edit.crf === 12 ? 'join' : 'edit', (j) => renderEdit(j, edit));
+    return json(res, 200, { jobId: job.id });
+  }
+
+  if (post && p === '/api/joinfind') {
+    const body = await readJson(req);
+    const side = async (c) => {
+      const video = await getVideo(c && c.media);
+      if (video.kind === 'audio') throw httpError(400, 'Only clips with a picture can be matched.');
+      const still = video.kind === 'image', max = still ? MAX_EDIT : video.info.duration;
+      const from = clamp(Number(c.from) || 0, 0, max), to = clamp(Number(c.to) || 0, 0, max);
+      if (!(to - from > 0.1)) throw httpError(400, 'Bad clip range');
+      return { video, from, to };
+    };
+    const a = await side(body.a), b = await side(body.b);
+    const job = createJob('joinfind', 'joinfind', (j) => findJoin(j, a, b));
     return json(res, 200, { jobId: job.id });
   }
 

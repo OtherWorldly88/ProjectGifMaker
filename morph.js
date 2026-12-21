@@ -197,4 +197,34 @@ function morphFrames(tail, head, w, h, flows) {
   return out;
 }
 
-module.exports = { measurePairs, morphFrames };
+// The same thing for a transition between two clips, whose pictures may be too many to hold at once:
+// `pair(i)` hands over the two pictures of step i (the outgoing clip's, then the incoming clip's) and
+// `put` is given each finished picture in turn. `tick(done)` is called between steps (it may wait).
+async function morphEach(n, pair, w, h, put, tick) {
+  const k = Math.min(1, FLOW_SIDE / Math.max(w, h));
+  const sw = Math.max(16, Math.round(w * k)), sh = Math.max(16, Math.round(h * k));
+  const raw = [];
+  for (let i = 0; i < n; i++) {
+    const [a, b] = pair(i);
+    const f = measure(luma(a, w, h, sw, sh), luma(b, w, h, sw, sh), sw, sh);
+    for (let j = 0; j < f.u.length; j++) { f.u[j] /= sw; f.v[j] /= sh; }
+    raw.push(f);
+    if (tick) await tick((i + 1) / n * 0.4);
+  }
+  const even = (key, i) => {
+    const p = raw[Math.max(0, i - 1)][key], c = raw[i][key], x = raw[Math.min(n - 1, i + 1)][key], out = new Float32Array(c.length);
+    for (let j = 0; j < out.length; j++) out[j] = (p[j] + 2 * c[j] + x[j]) / 4;
+    return out;
+  };
+  const fields = raw.map((_, i) => ({ u: even('u', i), v: even('v', i) }));
+  const tmp = new Float32Array(w * h * 3), out = Buffer.alloc(w * h * 3);
+  for (let i = 0; i < n; i++) {
+    const [a, b] = pair(i);
+    blend(a, b, w, h, fields[i], sw, sh, (i + 1) / (n + 1), tmp);
+    for (let j = 0; j < tmp.length; j++) out[j] = tmp[j];
+    put(out);
+    if (tick) await tick(0.4 + (i + 1) / n * 0.6);
+  }
+}
+
+module.exports = { measurePairs, morphFrames, morphEach };
